@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use components::LogicState;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, IntoElement, Render, SharedString, Window, div, prelude::*, px, rgb, svg,
+    Hsla, IntoElement, Render, SharedString, Window, div, prelude::*, px, rgb,
 };
 use meteo::{
     AstroForecast, ForecastCache, ForecastLocation, HourlyForecast, OpenMeteoProvider,
@@ -252,10 +252,6 @@ pub fn init(cx: &mut App) {
             if let Some(window) = window {
                 let panel = MeteoPanel::build(cx);
                 cx.set_global(GlobalMeteoPanel(panel.clone()));
-                cx.observe(&panel, |_this, _panel, cx| {
-                    cx.notify();
-                })
-                .detach();
                 workbench.add_panel(panel, window, cx);
             }
         },
@@ -263,9 +259,57 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct MeteoObserverSnapshot {
+    site_name: String,
+    lat_deg: f64,
+    lon_deg: f64,
+    active_hour_unix: Option<i64>,
+}
+
+impl MeteoObserverSnapshot {
+    fn same_display_state(&self, other: &Self) -> bool {
+        self.site_name == other.site_name
+            && self.lat_deg.to_bits() == other.lat_deg.to_bits()
+            && self.lon_deg.to_bits() == other.lon_deg.to_bits()
+            && self.active_hour_unix == other.active_hour_unix
+    }
+}
+
+fn read_observer_snapshot(cx: &App) -> MeteoObserverSnapshot {
+    let (site_name, lat_deg, lon_deg, active_unix) = cx
+        .try_global::<GlobalObserver>()
+        .map(|g| {
+            let obs = g.0.read(cx);
+            let prof = obs.active_profile();
+            (
+                prof.name.clone(),
+                prof.location.latitude_deg,
+                prof.location.longitude_deg,
+                obs.clock().unix_seconds_or_now(),
+            )
+        })
+        .unwrap_or_else(|| ("Observatory".to_string(), 0.0, 0.0, now_unix_secs() as f64));
+
+    let active_hour_unix = cx.try_global::<GlobalMeteo>().and_then(|g| {
+        g.0.read(cx)
+            .forecast()
+            .and_then(|forecast| forecast.hour_at(active_unix))
+            .map(|h| h.unix_seconds)
+    });
+
+    MeteoObserverSnapshot {
+        site_name,
+        lat_deg,
+        lon_deg,
+        active_hour_unix,
+    }
+}
+
 pub struct MeteoPanel {
     focus_handle: FocusHandle,
     selected_day_idx: Option<usize>,
+    observer_snapshot: MeteoObserverSnapshot,
 }
 
 impl EventEmitter<PanelEvent> for MeteoPanel {}
@@ -280,10 +324,21 @@ impl MeteoPanel {
     pub fn build(cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             if let Some(meteo) = cx.try_global::<GlobalMeteo>().map(|g| g.0.clone()) {
-                cx.observe(&meteo, |_this, _m, cx| cx.notify()).detach();
+                cx.observe(&meteo, |this: &mut Self, _m, cx| {
+                    this.observer_snapshot = read_observer_snapshot(cx);
+                    cx.notify();
+                })
+                .detach();
             }
             if let Some(obs) = cx.try_global::<GlobalObserver>().map(|g| g.0.clone()) {
-                cx.observe(&obs, |_this, _o, cx| cx.notify()).detach();
+                cx.observe(&obs, |this: &mut Self, _o, cx| {
+                    let next = read_observer_snapshot(cx);
+                    if !this.observer_snapshot.same_display_state(&next) {
+                        this.observer_snapshot = next;
+                        cx.notify();
+                    }
+                })
+                .detach();
             }
             if let Some(settings) = cx.try_global::<GlobalSettings>().map(|g| g.0.clone()) {
                 cx.observe(&settings, |_this, _s, cx| cx.notify()).detach();
@@ -291,6 +346,7 @@ impl MeteoPanel {
             Self {
                 focus_handle: cx.focus_handle(),
                 selected_day_idx: None,
+                observer_snapshot: read_observer_snapshot(cx),
             }
         })
     }
@@ -301,18 +357,9 @@ impl MeteoPanel {
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors();
-        let (site_name, lat, lon) = cx
-            .try_global::<GlobalObserver>()
-            .map(|g| {
-                let obs = g.0.read(cx);
-                let prof = obs.active_profile();
-                (
-                    prof.name.clone(),
-                    prof.location.latitude_deg,
-                    prof.location.longitude_deg,
-                )
-            })
-            .unwrap_or_else(|| ("Observatory".to_string(), 0.0, 0.0));
+        let site_name = self.observer_snapshot.site_name.clone();
+        let lat = self.observer_snapshot.lat_deg;
+        let lon = self.observer_snapshot.lon_deg;
 
         let clouds_active = cx
             .try_global::<GlobalSettings>()
@@ -411,24 +458,10 @@ impl MeteoPanel {
                     .items_center()
                     .justify_between()
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                svg()
-                                    .size(px(14.0))
-                                    .external_path(
-                                        // Inline data not needed; use simple label+buttons
-                                        "",
-                                    )
-                                    .when(false, |s| s),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(colors.text_muted)
-                                    .child(format!("{lat:.2}°, {lon:.2}°")),
-                            ),
+                        div()
+                            .text_xs()
+                            .text_color(colors.text_muted)
+                            .child(format!("{lat:.2}°, {lon:.2}°")),
                     )
                     .child(
                         h_flex()
@@ -569,11 +602,10 @@ impl MeteoPanel {
     fn render_hourly_matrix(
         &self,
         forecast: &AstroForecast,
-        active_unix: f64,
+        active_hour_unix: Option<i64>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors();
-        let active_hour_unix = forecast.hour_at(active_unix).map(|h| h.unix_seconds);
 
         let filtered: Vec<&HourlyForecast> = match self.selected_day_idx {
             Some(day) => forecast.hourly.iter().skip(day * 24).take(24).collect(),
@@ -730,10 +762,7 @@ impl Render for MeteoPanel {
             let colors = cx.theme().colors();
             (colors.panel_background, colors.text_muted)
         };
-        let active_unix = cx
-            .try_global::<GlobalObserver>()
-            .map(|g| g.0.read(cx).clock().unix_seconds_or_now())
-            .unwrap_or_else(|| now_unix_secs() as f64);
+        let active_hour_unix = self.observer_snapshot.active_hour_unix;
 
         let status = cx
             .try_global::<GlobalMeteo>()
@@ -778,9 +807,10 @@ impl Render for MeteoPanel {
                 )
                 .into_any_element(),
             MeteoStatus::Ready { forecast, .. } => {
-                let summary = forecast
-                    .hour_at(active_unix)
-                    .map(|h| self.render_summary_card(h, cx));
+                let active_hour = active_hour_unix
+                    .and_then(|ts| forecast.hourly.iter().find(|h| h.unix_seconds == ts))
+                    .or_else(|| forecast.hour_at(now_unix_secs() as f64));
+                let summary = active_hour.map(|h| self.render_summary_card(h, cx));
                 v_flex()
                     .id("meteo_body_scroll")
                     .flex_1()
@@ -788,7 +818,11 @@ impl Render for MeteoPanel {
                     .p_2p5()
                     .gap_2p5()
                     .children(summary)
-                    .child(self.render_hourly_matrix(&forecast, active_unix, cx))
+                    .child(self.render_hourly_matrix(
+                        &forecast,
+                        active_hour.map(|h| h.unix_seconds),
+                        cx,
+                    ))
                     .into_any_element()
             }
         };
@@ -932,4 +966,38 @@ fn now_unix_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MeteoObserverSnapshot;
+
+    #[test]
+    fn observer_snapshot_equality_ignores_intra_hour_ticks() {
+        let base = MeteoObserverSnapshot {
+            site_name: "Home".to_string(),
+            lat_deg: 48.8566,
+            lon_deg: 2.3522,
+            active_hour_unix: Some(1_700_000_000),
+        };
+        assert!(base.same_display_state(&base.clone()));
+
+        let next_hour = MeteoObserverSnapshot {
+            active_hour_unix: Some(1_700_003_600),
+            ..base.clone()
+        };
+        assert!(!base.same_display_state(&next_hour));
+
+        let moved_site = MeteoObserverSnapshot {
+            lat_deg: 43.6047,
+            ..base.clone()
+        };
+        assert!(!base.same_display_state(&moved_site));
+
+        let renamed_site = MeteoObserverSnapshot {
+            site_name: "Dark Site".to_string(),
+            ..base.clone()
+        };
+        assert!(!base.same_display_state(&renamed_site));
+    }
 }

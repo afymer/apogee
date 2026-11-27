@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    Entity, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, SharedString, Subscription,
-    deferred, div, px,
+    Entity, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, SharedString, StyleRefinement,
+    Subscription, deferred, div, px,
 };
 use ui::prelude::*;
 
@@ -203,11 +203,11 @@ impl Render for Dock {
                 .flex_col()
                 .size_full()
                 .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(active_handle.to_any()),
+                    div().flex_1().min_h_0().overflow_hidden().child(
+                        active_handle
+                            .to_any()
+                            .cached(StyleRefinement::default().flex().flex_col().size_full()),
+                    ),
                 )
                 .into_any_element();
         }
@@ -315,11 +315,11 @@ impl Render for Dock {
         };
 
         root.child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .child(active_handle.to_any()),
+            div().flex_1().min_h_0().overflow_hidden().child(
+                active_handle
+                    .to_any()
+                    .cached(StyleRefinement::default().flex().flex_col().size_full()),
+            ),
         )
         .child(resize_handle)
         .into_any_element()
