@@ -12,6 +12,7 @@ glam.workspace = true
 gpui = { workspace = true, features = ["wgpu"] }
 mount_renderer.workspace = true
 observer.workspace = true
+optics.workspace = true
 planetarium.workspace = true
 protocol.workspace = true
 settings.workspace = true

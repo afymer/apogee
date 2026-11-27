@@ -5269,6 +5269,7 @@ dependencies = [
  "gpui",
  "mount_renderer",
  "observer",
+ "optics",
  "planetarium",
  "protocol",
  "settings",
@@ -5946,7 +5947,9 @@ dependencies = [
 name = "optics"
 version = "0.1.0"
 dependencies = [
+ "celestial",
  "components",
+ "glam",
  "gpui",
  "persistence",
  "theme",

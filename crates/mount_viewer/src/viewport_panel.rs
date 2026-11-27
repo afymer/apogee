@@ -2,7 +2,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use celestial::ObservationContext;
+use celestial::{
+    ObservationContext,
+    coords::{Angle, canonical_spherical_to_cartesian},
+};
 use client::{GlobalDaemonState, send_mount_command};
 use components::{Slider, SliderEvent};
 use futures::StreamExt;
@@ -14,8 +17,13 @@ use gpui::{
 };
 use mount_renderer::{MountSceneState, OrbitCamera, WidgetVisibility};
 use observer::GlobalObserver;
+use optics::{
+    GlobalOptics, ResolvedOpticalTrain, ResolvedReceiver, is_point_near_edges,
+    is_point_near_polyline, paint_camera_fov_overlay, paint_eyepiece_fov_overlay,
+    project_camera_fov_edges, project_eyepiece_fov_ring, sky_aligned_frame_cam,
+};
 use protocol::{ConnectionState, MountCommand, MountStatus};
-use settings::{GlobalSettings, LayerPillStyle, QuickLayer};
+use settings::{GlobalSettings, LayerPillStyle, OverlayColors, QuickLayer};
 use status_bar::{format_altaz, format_radec};
 use theme::ActiveTheme;
 use ui::{Button, ButtonStyle, Color, Label, LabelSize, StyledTypography, Tooltip, prelude::*};
@@ -155,6 +163,15 @@ impl MountViewportPanel {
             if let Some(obs) = cx.try_global::<GlobalObserver>().map(|g| g.0.clone()) {
                 cx.observe(&obs, |this: &mut Self, _model, cx| {
                     sync_observer_to_bridge(&this.bridge, cx);
+                    if this.bridge.is_mount_camera_active() {
+                        cx.notify();
+                    }
+                })
+                .detach();
+            }
+
+            if let Some(optics) = cx.try_global::<GlobalOptics>().map(|g| g.0.clone()) {
+                cx.observe(&optics, |this: &mut Self, _model, cx| {
                     if this.bridge.is_mount_camera_active() {
                         cx.notify();
                     }
@@ -729,7 +746,8 @@ impl MountViewportPanel {
             .into_any_element()
     }
 
-    fn render_legend(&self, panel_bg: Hsla, border_col: Hsla) -> AnyElement {
+    fn render_legend(&self, panel_bg: Hsla, border_col: Hsla, cx: &App) -> AnyElement {
+        let overlay_colors = OverlayColors::current(cx);
         h_flex()
             .absolute()
             .bottom_3()
@@ -745,8 +763,198 @@ impl MountViewportPanel {
             .child(legend_chip(rgb(0xf59447).into(), "Min Alt"))
             .child(legend_chip(rgb(0xf25c66).into(), "Zenith / Az"))
             .child(legend_chip(rgb(0x59b8fa).into(), "Meridian"))
-            .child(legend_chip(rgb(0x3dd9c7).into(), "Optical Axis"))
+            .child(legend_chip(overlay_colors.mount_live, "Optical Axis"))
             .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_mount_optics_overlay(
+        &self,
+        resolved: &ResolvedOpticalTrain,
+        scene: &MountSceneState,
+        view_info: &planetarium::PlanetariumViewInfo,
+        proj_dims: (f64, f64),
+        opacity: f32,
+        accent: Hsla,
+        cx: &App,
+    ) -> AnyElement {
+        let (bw, bh) = proj_dims;
+        if bw <= 20.0 || bh <= 20.0 || opacity <= 1e-3 {
+            return gpui::Empty.into_any_element();
+        }
+        let v_icrs = canonical_spherical_to_cartesian(
+            Angle::from_degrees(scene.ra_deg),
+            Angle::from_degrees(scene.dec_deg),
+        )
+        .normalize_or_zero();
+        let Some((nx, ny)) = view_info.project_icrs_to_ndc(v_icrs) else {
+            return gpui::Empty.into_any_element();
+        };
+        if nx.abs() > 1.5 || ny.abs() > 1.5 {
+            return gpui::Empty.into_any_element();
+        }
+        let sx = (nx * 0.5 + 0.5) * bw;
+        let sy = (0.5 - ny * 0.5) * bh;
+        let fwd_cam = (view_info.camera_to_icrs.transpose() * v_icrs).normalize_or_zero();
+        let (fwd_cam, right_cam, up_cam) = sky_aligned_frame_cam(
+            view_info.camera_to_icrs,
+            view_info.camera_to_topo,
+            fwd_cam,
+            resolved.mount_type,
+        );
+
+        let colors = cx.theme().colors();
+        let popover_bg = colors.elevated_surface_background.alpha(0.84);
+        let popover_border = colors.border.alpha(0.75);
+        let text_color = colors.text;
+        let cursor_local = self.cursor_pos.and_then(|pos| {
+            let bounds = self.viewport_bounds.lock().ok().and_then(|g| *g)?;
+            Some((
+                f64::from(pos.x - bounds.origin.x),
+                f64::from(pos.y - bounds.origin.y),
+            ))
+        });
+
+        match &resolved.receiver {
+            ResolvedReceiver::Camera {
+                fov_width_deg,
+                fov_height_deg,
+                rotation_deg,
+                ..
+            } => {
+                let edges = project_camera_fov_edges(
+                    &view_info.projection,
+                    fwd_cam,
+                    right_cam,
+                    up_cam,
+                    *fov_width_deg,
+                    *fov_height_deg,
+                    *rotation_deg,
+                    bw,
+                    bh,
+                );
+                let hovered_pos = cursor_local
+                    .filter(|&(cx_px, cy_px)| is_point_near_edges(cx_px, cy_px, &edges, 8.0));
+                let rot_deg = *rotation_deg;
+                div()
+                    .size_full()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(
+                        gpui::canvas(
+                            |_bounds, _window, _cx| {},
+                            move |bounds, (), window, _cx| {
+                                paint_camera_fov_overlay(
+                                    bounds,
+                                    &edges,
+                                    (sx, sy),
+                                    (right_cam.x, right_cam.y),
+                                    (up_cam.x, up_cam.y),
+                                    rot_deg,
+                                    accent,
+                                    opacity,
+                                    window,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    )
+                    .when_some(hovered_pos, |el, (cx_px, cy_px)| {
+                        el.child(
+                            h_flex()
+                                .absolute()
+                                .left(px((cx_px + 12.0).clamp(12.0, (bw - 220.0).max(12.0)) as f32))
+                                .top(px((cy_px - 26.0).clamp(12.0, (bh - 34.0).max(12.0)) as f32))
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(popover_bg)
+                                .border_1()
+                                .border_color(popover_border)
+                                .opacity(opacity)
+                                .child(div().size(px(6.0)).rounded_full().flex_none().bg(accent))
+                                .child(
+                                    div()
+                                        .font_buffer(cx)
+                                        .text_size(px(10.5))
+                                        .text_color(text_color)
+                                        .whitespace_nowrap()
+                                        .child(resolved.train_name.clone()),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            }
+            ResolvedReceiver::Eyepiece { true_fov_deg, .. } => {
+                let ring = project_eyepiece_fov_ring(
+                    &view_info.projection,
+                    fwd_cam,
+                    right_cam,
+                    up_cam,
+                    *true_fov_deg,
+                    bw,
+                    bh,
+                );
+                if ring.len() < 2 {
+                    return gpui::Empty.into_any_element();
+                }
+                let hovered_pos = cursor_local
+                    .filter(|&(cx_px, cy_px)| is_point_near_polyline(cx_px, cy_px, &ring, 8.0));
+                div()
+                    .size_full()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(
+                        gpui::canvas(
+                            |_bounds, _window, _cx| {},
+                            move |bounds, (), window, _cx| {
+                                paint_eyepiece_fov_overlay(
+                                    bounds,
+                                    &ring,
+                                    (sx, sy),
+                                    (right_cam.x, right_cam.y),
+                                    (up_cam.x, up_cam.y),
+                                    accent,
+                                    opacity,
+                                    window,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    )
+                    .when_some(hovered_pos, |el, (cx_px, cy_px)| {
+                        el.child(
+                            h_flex()
+                                .absolute()
+                                .left(px((cx_px + 12.0).clamp(12.0, (bw - 220.0).max(12.0)) as f32))
+                                .top(px((cy_px - 26.0).clamp(12.0, (bh - 34.0).max(12.0)) as f32))
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(popover_bg)
+                                .border_1()
+                                .border_color(popover_border)
+                                .opacity(opacity)
+                                .child(div().size(px(6.0)).rounded_full().flex_none().bg(accent))
+                                .child(
+                                    div()
+                                        .font_buffer(cx)
+                                        .text_size(px(10.5))
+                                        .text_color(text_color)
+                                        .whitespace_nowrap()
+                                        .child(resolved.train_name.clone()),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            }
+        }
     }
 }
 
@@ -803,9 +1011,11 @@ fn sync_daemon_to_bridge(bridge: &MountViewerBridge, cx: &App) {
 impl Render for MountViewportPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot = self.bridge.snapshot();
-        let (texture_view, texture_size) = match snapshot {
-            Some(snap) if snap.is_mount_frame => (snap.texture_view, snap.texture_size),
-            _ => (None, None),
+        let (texture_view, texture_size, view_info_opt) = match snapshot {
+            Some(snap) if snap.is_mount_frame => {
+                (snap.texture_view, snap.texture_size, Some(snap.view_info))
+            }
+            _ => (None, None, None),
         };
         self.cached_texture = texture_view;
         let scale_factor = window.scale_factor().max(0.25);
@@ -871,7 +1081,57 @@ impl Render for MountViewportPanel {
         let widget_bar = self.render_widget_bar(widgets, panel_bg, border_col, cx);
         let visibility_controls = self.render_visibility_controls(&scene, cx);
         let attitude_hud = self.render_attitude_hud(&scene, panel_bg, border_col, cx);
-        let legend = self.render_legend(panel_bg, border_col);
+        let legend = self.render_legend(panel_bg, border_col, cx);
+
+        let mount_optics_overlay = {
+            let overlay_colors = OverlayColors::current(cx);
+            let is_parked = cx
+                .try_global::<GlobalDaemonState>()
+                .and_then(|g| {
+                    g.0.read(cx)
+                        .state
+                        .mount_telemetry
+                        .as_ref()
+                        .map(|t| t.is_parked)
+                })
+                .unwrap_or(false);
+            let accent = if !scene.is_connected {
+                overlay_colors.mount_offline
+            } else if scene.is_slewing {
+                overlay_colors.mount_slewing
+            } else if is_parked {
+                overlay_colors.mount_parked
+            } else {
+                overlay_colors.mount_live
+            };
+            let optics_opacity = cx
+                .try_global::<GlobalSettings>()
+                .map_or(0.85, |g| g.0.read(cx).effective_optics_overlay_opacity())
+                * if scene.is_connected { 0.95 } else { 0.62 };
+            let bounds_opt = self.viewport_bounds.lock().ok().and_then(|g| *g);
+            let resolved_opt = cx
+                .try_global::<GlobalObserver>()
+                .and_then(|g| g.0.read(cx).active_optical_train_id().map(str::to_string))
+                .and_then(|id| {
+                    cx.try_global::<GlobalOptics>()
+                        .and_then(|g| g.0.read(cx).resolve_train(&id))
+                });
+            if let (Some(resolved), Some(view_info), Some(bounds)) =
+                (resolved_opt, view_info_opt.as_ref(), bounds_opt)
+            {
+                Some(self.render_mount_optics_overlay(
+                    &resolved,
+                    &scene,
+                    view_info,
+                    (f64::from(bounds.size.width), f64::from(bounds.size.height)),
+                    optics_opacity,
+                    accent,
+                    cx,
+                ))
+            } else {
+                None
+            }
+        };
 
         let cursor_for_gizmos = self.cursor_pos;
         let hovered_for_gizmos = self.hovered_gizmo;
@@ -1043,6 +1303,7 @@ impl Render for MountViewportPanel {
                     None => surface.size_full(),
                 }
             }))
+            .when_some(mount_optics_overlay, |el, overlay| el.child(overlay))
             .child(gizmo_canvas)
             .when_some(gizmo_chip, |el, (handle, x, y, text)| {
                 el.child(
