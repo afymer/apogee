@@ -13,6 +13,22 @@ mod tests;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args().any(|a| a == "--camera-worker") {
+        let env_filter =
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+        tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .with_writer(std::io::stderr)
+            .with_target(false)
+            .with_file(true)
+            .with_line_number(true)
+            .init();
+        gphoto::worker::run_worker_stdio()
+            .await
+            .map_err(|e| anyhow::anyhow!("Camera worker failed: {e}"))?;
+        return Ok(());
+    }
+
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     tracing_subscriber::fmt()
@@ -35,8 +51,15 @@ async fn main() -> anyhow::Result<()> {
             MountActor::spawn_simulated(),
         )
     } else {
-        info!("Starting Apogee daemon...");
-        (CameraActor::spawn(), MountActor::spawn())
+        info!("Starting Apogee daemon (process-isolated camera worker)...");
+        let camera = match std::env::current_exe() {
+            Ok(exe) => CameraActor::spawn_isolated(exe, vec!["--camera-worker".into()]),
+            Err(err) => {
+                warn!("current_exe() failed ({err}); falling back to in-process CameraActor");
+                CameraActor::spawn()
+            }
+        };
+        (camera, MountActor::spawn())
     };
     let controller_handle = Controller::spawn_with_mount(camera_handle, mount_handle);
 

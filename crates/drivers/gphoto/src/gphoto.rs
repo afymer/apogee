@@ -1,6 +1,8 @@
 pub mod actor;
 pub mod handle;
+pub mod reset;
 pub mod types;
+pub mod worker;
 
 pub trait DriverState {}
 

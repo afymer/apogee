@@ -11,10 +11,15 @@ path = "src/gphoto.rs"
 tracing.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 protocol.workspace = true
 
 gphoto2 = "3.4.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 
 [lints]

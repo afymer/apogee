@@ -3586,7 +3586,10 @@ name = "gphoto"
 version = "0.1.0"
 dependencies = [
  "gphoto2",
+ "libc",
  "protocol",
+ "serde",
+ "serde_json",
  "thiserror 2.0.20",
  "tokio",
  "tracing",

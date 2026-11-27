@@ -10,9 +10,9 @@ use crate::{
     types::{CameraCommand, CameraFileRef, CaptureError, DeleteError, DownloadError},
 };
 
-struct ConnectionConfig {
-    max_soft_retries: u32,
-    max_total_retries: u32,
+pub(crate) struct ConnectionConfig {
+    pub max_soft_retries: u32,
+    pub max_total_retries: u32,
 }
 
 impl Default for ConnectionConfig {
@@ -282,7 +282,7 @@ impl CameraActor {
         }
     }
 
-    async fn execute_capture(
+    pub(crate) async fn execute_capture(
         driver: &mut Driver<Initialized>,
         exposure: Duration,
         iso: Option<u32>,
@@ -336,160 +336,36 @@ impl CameraActor {
         {
             Ok(Ok(shutter)) => {
                 let choices: Vec<String> = shutter.choices_iter().collect();
-                let max_finite = choices
-                    .iter()
-                    .filter_map(|c| parse_shutter_choice_secs(c))
-                    .reduce(f64::max);
-
-                if let Some(max_s) = max_finite
-                    && exposure.as_secs_f64() > max_s * 1.15
-                {
-                    let bulb_choice = choices
-                        .iter()
-                        .map(String::as_str)
-                        .find(|c| c.trim().eq_ignore_ascii_case("bulb"));
-
-                    let bulb_toggle = match tokio::time::timeout(
-                        Duration::from_secs(5),
-                        camera.config_key::<gphoto2::widget::ToggleWidget>("bulb"),
-                    )
-                    .await
-                    {
-                        Ok(Ok(widget)) => Some(widget),
-                        Ok(Err(err)) => {
-                            warn!("Camera bulb toggle widget unavailable: {err}");
-                            None
-                        }
-                        Err(_) => {
-                            warn!("Timed out reading camera bulb toggle widget");
-                            None
-                        }
-                    };
-
-                    let (Some(b_choice), Some(bulb_widget)) = (bulb_choice, bulb_toggle) else {
-                        return CaptureOutcome::Completed(Err(CaptureError::Fatal(format!(
-                            "Requested exposure {exposure:?} exceeds max fixed shutter speed ({max_s:.1}s) and camera bulb mode is unavailable"
-                        ))));
-                    };
-
-                    if let Err(err) = shutter.set_choice(b_choice) {
-                        return CaptureOutcome::Completed(Err(CaptureError::Fatal(format!(
-                            "Failed to select bulb shutterspeed '{b_choice}': {err}"
-                        ))));
-                    }
-                    match tokio::time::timeout(Duration::from_secs(5), camera.set_config(&shutter))
-                        .await
-                    {
-                        Ok(Ok(())) => info!("Camera shutterspeed config updated to '{b_choice}'"),
-                        Ok(Err(err)) => {
-                            return CaptureOutcome::Completed(Err(CaptureError::Fatal(format!(
-                                "Failed to apply bulb shutterspeed '{b_choice}': {err}"
-                            ))));
-                        }
-                        Err(_) => {
-                            return CaptureOutcome::Completed(Err(CaptureError::Fatal(
-                                "Timed out applying bulb shutterspeed".into(),
-                            )));
-                        }
-                    }
-
-                    bulb_widget.set_toggled(true);
-                    match tokio::time::timeout(
-                        Duration::from_secs(5),
-                        camera.set_config(&bulb_widget),
-                    )
-                    .await
-                    {
-                        Ok(Ok(())) => {}
-                        Ok(Err(err)) => {
-                            return CaptureOutcome::Completed(Err(CaptureError::Fatal(format!(
-                                "Failed to open bulb shutter: {err}"
-                            ))));
-                        }
-                        Err(_) => {
-                            return CaptureOutcome::Completed(Err(CaptureError::Fatal(
-                                "Timed out opening bulb shutter".into(),
-                            )));
-                        }
-                    }
-
-                    let was_cancelled = tokio::select! {
-                        () = tokio::time::sleep(exposure) => false,
-                        () = wait_for_cancel(cancel) => true,
-                    };
-
-                    bulb_widget.set_toggled(false);
-                    match tokio::time::timeout(
-                        Duration::from_secs(5),
-                        camera.set_config(&bulb_widget),
-                    )
-                    .await
-                    {
-                        Ok(Ok(())) => {}
-                        Ok(Err(err)) => {
-                            return CaptureOutcome::Completed(Err(CaptureError::Fatal(format!(
-                                "Failed to close bulb shutter: {err}"
-                            ))));
-                        }
-                        Err(_) => {
-                            return CaptureOutcome::Completed(Err(CaptureError::Fatal(
-                                "Timed out closing bulb shutter".into(),
-                            )));
-                        }
-                    }
-
-                    if was_cancelled {
-                        return CaptureOutcome::Cancelled {
-                            needs_reconnect: false,
-                        };
-                    }
-
-                    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-                    loop {
-                        let remaining =
-                            deadline.saturating_duration_since(tokio::time::Instant::now());
-                        if remaining.is_zero() {
-                            return CaptureOutcome::Completed(Err(CaptureError::Fatal(
-                                "Timed out waiting for bulb capture file event".into(),
-                            )));
-                        }
-                        let step = remaining.min(Duration::from_secs(2));
-                        match tokio::time::timeout(
-                            step + Duration::from_secs(2),
-                            driver.wait_event(step),
+                match plan_shutter(&choices, exposure) {
+                    ShutterPlan::Bulb { choice: b_choice } => {
+                        let bulb_toggle = match tokio::time::timeout(
+                            Duration::from_secs(5),
+                            camera.config_key::<gphoto2::widget::ToggleWidget>("bulb"),
                         )
                         .await
                         {
-                            Ok(Ok(gphoto2::camera::CameraEvent::NewFile(file_path))) => {
-                                let folder = file_path.folder().to_string();
-                                let name = file_path.name().to_string();
-                                info!("Captured bulb file on camera storage: {folder}/{name}");
-                                return CaptureOutcome::Completed(Ok(CameraFileRef {
-                                    folder,
-                                    filename: name,
-                                }));
-                            }
-                            Ok(Ok(_)) => continue,
+                            Ok(Ok(widget)) => Some(widget),
                             Ok(Err(err)) => {
-                                return CaptureOutcome::Completed(Err(CaptureError::Fatal(
-                                    format!("Error waiting for bulb capture file event: {err}"),
-                                )));
+                                warn!("Camera bulb toggle widget unavailable: {err}");
+                                None
                             }
                             Err(_) => {
-                                return CaptureOutcome::Completed(Err(CaptureError::Fatal(
-                                    "Camera wait_event timed out during bulb capture".into(),
-                                )));
+                                warn!("Timed out reading camera bulb toggle widget");
+                                None
                             }
-                        }
-                    }
-                }
+                        };
 
-                if let Some(choice) =
-                    select_closest_shutter_choice(choices.iter().map(String::as_str), exposure)
-                {
-                    if let Err(err) = shutter.set_choice(choice) {
-                        warn!("Failed to select shutterspeed choice '{choice}': {err}");
-                    } else {
+                        let Some(bulb_widget) = bulb_toggle else {
+                            return CaptureOutcome::Completed(Err(CaptureError::Fatal(format!(
+                                "Requested exposure {exposure:?} requires bulb mode, but camera bulb toggle is unavailable"
+                            ))));
+                        };
+
+                        if let Err(err) = shutter.set_choice(b_choice) {
+                            return CaptureOutcome::Completed(Err(CaptureError::Fatal(format!(
+                                "Failed to select bulb shutterspeed '{b_choice}': {err}"
+                            ))));
+                        }
                         match tokio::time::timeout(
                             Duration::from_secs(5),
                             camera.set_config(&shutter),
@@ -497,16 +373,150 @@ impl CameraActor {
                         .await
                         {
                             Ok(Ok(())) => {
-                                info!("Camera shutterspeed config updated to '{choice}'");
+                                info!("Camera shutterspeed config updated to '{b_choice}'");
                             }
                             Ok(Err(err)) => {
-                                warn!("Failed to apply shutterspeed config '{choice}': {err}");
+                                return CaptureOutcome::Completed(Err(CaptureError::Fatal(
+                                    format!(
+                                        "Failed to apply bulb shutterspeed '{b_choice}': {err}"
+                                    ),
+                                )));
                             }
                             Err(_) => {
-                                warn!("Timed out applying shutterspeed config '{choice}'");
+                                return CaptureOutcome::Completed(Err(CaptureError::Fatal(
+                                    "Timed out applying bulb shutterspeed".into(),
+                                )));
+                            }
+                        }
+
+                        bulb_widget.set_toggled(true);
+                        match tokio::time::timeout(
+                            Duration::from_secs(5),
+                            camera.set_config(&bulb_widget),
+                        )
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(err)) => {
+                                return CaptureOutcome::Completed(Err(CaptureError::Fatal(
+                                    format!("Failed to open bulb shutter: {err}"),
+                                )));
+                            }
+                            Err(_) => {
+                                return CaptureOutcome::Completed(Err(CaptureError::Fatal(
+                                    "Timed out opening bulb shutter".into(),
+                                )));
+                            }
+                        }
+
+                        let was_cancelled = tokio::select! {
+                            () = tokio::time::sleep(exposure) => false,
+                            () = wait_for_cancel(cancel) => true,
+                        };
+
+                        bulb_widget.set_toggled(false);
+                        let mut close_err: Option<String> = None;
+                        for attempt in 1..=3 {
+                            match tokio::time::timeout(
+                                Duration::from_secs(5),
+                                camera.set_config(&bulb_widget),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {
+                                    close_err = None;
+                                    break;
+                                }
+                                Ok(Err(err)) => {
+                                    close_err =
+                                        Some(format!("Failed to close bulb shutter: {err}"));
+                                }
+                                Err(_) => {
+                                    close_err = Some("Timed out closing bulb shutter".into());
+                                }
+                            }
+                            if attempt < 3 {
+                                warn!("Bulb close attempt {attempt}/3 failed; retrying...");
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                            }
+                        }
+                        if let Some(msg) = close_err {
+                            return CaptureOutcome::Completed(Err(CaptureError::Fatal(msg)));
+                        }
+
+                        if was_cancelled {
+                            return CaptureOutcome::Cancelled {
+                                needs_reconnect: false,
+                            };
+                        }
+
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+                        loop {
+                            let remaining =
+                                deadline.saturating_duration_since(tokio::time::Instant::now());
+                            if remaining.is_zero() {
+                                return CaptureOutcome::Completed(Err(CaptureError::Fatal(
+                                    "Timed out waiting for bulb capture file event".into(),
+                                )));
+                            }
+                            let step = remaining.min(Duration::from_secs(2));
+                            match tokio::time::timeout(
+                                step + Duration::from_secs(2),
+                                driver.wait_event(step),
+                            )
+                            .await
+                            {
+                                Ok(Ok(gphoto2::camera::CameraEvent::NewFile(file_path))) => {
+                                    let folder = file_path.folder().to_string();
+                                    let name = file_path.name().to_string();
+                                    info!("Captured bulb file on camera storage: {folder}/{name}");
+                                    return CaptureOutcome::Completed(Ok(CameraFileRef {
+                                        folder,
+                                        filename: name,
+                                    }));
+                                }
+                                Ok(Ok(_)) => continue,
+                                Ok(Err(err)) => {
+                                    return CaptureOutcome::Completed(Err(CaptureError::Fatal(
+                                        format!("Error waiting for bulb capture file event: {err}"),
+                                    )));
+                                }
+                                Err(_) => {
+                                    return CaptureOutcome::Completed(Err(CaptureError::Fatal(
+                                        "Camera wait_event timed out during bulb capture".into(),
+                                    )));
+                                }
                             }
                         }
                     }
+                    ShutterPlan::Unavailable { max_fixed_secs } => {
+                        return CaptureOutcome::Completed(Err(CaptureError::Fatal(format!(
+                            "Requested exposure {exposure:?} exceeds max fixed shutter speed ({max_fixed_secs:.1}s) and camera bulb mode is unavailable"
+                        ))));
+                    }
+                    ShutterPlan::Fixed { choice } => {
+                        if let Err(err) = shutter.set_choice(choice) {
+                            warn!("Failed to select shutterspeed choice '{choice}': {err}");
+                        } else {
+                            match tokio::time::timeout(
+                                Duration::from_secs(5),
+                                camera.set_config(&shutter),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {
+                                    info!("Camera shutterspeed config updated to '{choice}'");
+                                }
+                                Ok(Err(err)) => {
+                                    warn!("Failed to apply shutterspeed config '{choice}': {err}");
+                                }
+                                Err(_) => {
+                                    warn!("Timed out applying shutterspeed config '{choice}'");
+                                }
+                            }
+                        }
+                    }
+                    ShutterPlan::None => {}
                 }
             }
             Ok(Err(err)) => debug!("Camera shutterspeed config unavailable: {err}"),
@@ -544,7 +554,7 @@ impl CameraActor {
         }
     }
 
-    async fn execute_download(
+    pub(crate) async fn execute_download(
         driver: &Driver<Initialized>,
         folder: &str,
         filename: &str,
@@ -651,8 +661,7 @@ impl CameraActor {
     }
 
     async fn reset_usb_hardware(&mut self) {
-        info!("Resetting USB port (stub: hardware reset triggered)");
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        crate::reset::reset_camera_hardware(None).await;
     }
 
     async fn try_detect_once(&mut self) -> Option<Driver<Initialized>> {
@@ -714,7 +723,9 @@ impl CameraActor {
         Some(driver)
     }
 
-    async fn query_capabilities(driver: &Driver<Initialized>) -> Option<CameraCapabilities> {
+    pub(crate) async fn query_capabilities(
+        driver: &Driver<Initialized>,
+    ) -> Option<CameraCapabilities> {
         let abilities = driver.camera().abilities();
         let raw_model = abilities.model();
         let trimmed_model = raw_model.trim();
@@ -766,12 +777,59 @@ impl CameraActor {
     }
 }
 
-enum CaptureOutcome {
+pub(crate) enum CaptureOutcome {
     Completed(Result<CameraFileRef, CaptureError>),
     Cancelled { needs_reconnect: bool },
 }
 
-async fn wait_for_cancel(cancel: &mut watch::Receiver<bool>) {
+#[derive(Debug, PartialEq)]
+pub(crate) enum ShutterPlan<'a> {
+    Bulb { choice: &'a str },
+    Fixed { choice: &'a str },
+    Unavailable { max_fixed_secs: f64 },
+    None,
+}
+
+pub(crate) fn plan_shutter(choices: &[String], exposure: Duration) -> ShutterPlan<'_> {
+    let max_finite = choices
+        .iter()
+        .filter_map(|c| parse_shutter_choice_secs(c))
+        .reduce(f64::max);
+    let bulb_choice = choices
+        .iter()
+        .map(String::as_str)
+        .find(|c| c.trim().eq_ignore_ascii_case("bulb"));
+
+    match max_finite {
+        None => {
+            if let Some(choice) = bulb_choice {
+                ShutterPlan::Bulb { choice }
+            } else {
+                ShutterPlan::None
+            }
+        }
+        Some(max_s) if exposure.as_secs_f64() > max_s * 1.15 => {
+            if let Some(choice) = bulb_choice {
+                ShutterPlan::Bulb { choice }
+            } else {
+                ShutterPlan::Unavailable {
+                    max_fixed_secs: max_s,
+                }
+            }
+        }
+        Some(_) => {
+            if let Some(choice) =
+                select_closest_shutter_choice(choices.iter().map(String::as_str), exposure)
+            {
+                ShutterPlan::Fixed { choice }
+            } else {
+                ShutterPlan::None
+            }
+        }
+    }
+}
+
+pub(crate) async fn wait_for_cancel(cancel: &mut watch::Receiver<bool>) {
     if *cancel.borrow() {
         return;
     }
@@ -917,5 +975,39 @@ mod tests {
         assert_eq!(select_closest_iso_choice(choices, 800), Some("ISO 800"));
         assert_eq!(select_closest_iso_choice(choices, 320), Some("400"));
         assert_eq!(select_closest_iso_choice(choices, 50), Some("100"));
+    }
+
+    #[test]
+    fn plan_shutter_handles_eos_7d_b_dial_and_m_dial() {
+        // EOS 7D on 'B' dial: only "bulb" is offered
+        let b_dial = vec!["bulb".to_string()];
+        assert_eq!(
+            plan_shutter(&b_dial, Duration::from_secs(120)),
+            ShutterPlan::Bulb { choice: "bulb" }
+        );
+        assert_eq!(
+            plan_shutter(&b_dial, Duration::from_secs(1)),
+            ShutterPlan::Bulb { choice: "bulb" }
+        );
+
+        // EOS 7D on 'M' dial: fixed speeds up to 30s, no "bulb"
+        let m_dial = vec!["1/4000".to_string(), "1".to_string(), "30".to_string()];
+        assert_eq!(
+            plan_shutter(&m_dial, Duration::from_secs(10)),
+            ShutterPlan::Fixed { choice: "30" }
+        );
+        assert_eq!(
+            plan_shutter(&m_dial, Duration::from_secs(60)),
+            ShutterPlan::Unavailable {
+                max_fixed_secs: 30.0
+            }
+        );
+
+        // Camera with both fixed speeds and "bulb"
+        let combined = vec!["1/100".to_string(), "30".to_string(), "Bulb".to_string()];
+        assert_eq!(
+            plan_shutter(&combined, Duration::from_secs(60)),
+            ShutterPlan::Bulb { choice: "Bulb" }
+        );
     }
 }
