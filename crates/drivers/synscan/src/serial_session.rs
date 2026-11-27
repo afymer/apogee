@@ -306,21 +306,25 @@ impl SerialSession {
                 let lst = current_lst_deg(site_lon);
                 let (az_deg, alt_deg) = equatorial_to_horizontal(ra_deg, dec_deg, site_lat, lst);
 
-                let is_slewing = guard
-                    .exchange(b"L")
-                    .is_ok_and(|raw| raw.first() == Some(&b'1'));
+                let is_slewing = match guard.exchange(b"L") {
+                    Ok(raw) => raw.first() == Some(&b'1'),
+                    Err(MountError::Io(msg)) => return Err(MountError::Io(msg)),
+                    Err(_) => false,
+                };
 
                 let (tracking, pier_side) = if do_slow_poll {
-                    let tracking = guard
-                        .exchange(b"t")
-                        .ok()
-                        .and_then(|raw| synscan_proto::decode_tracking_mode(&raw))
-                        .unwrap_or(prev_tracking);
-                    let pier_side = guard
-                        .exchange(b"p")
-                        .ok()
-                        .map(|raw| synscan_proto::decode_pier_side(&raw))
-                        .unwrap_or(prev_pier_side);
+                    let tracking = match guard.exchange(b"t") {
+                        Ok(raw) => {
+                            synscan_proto::decode_tracking_mode(&raw).unwrap_or(prev_tracking)
+                        }
+                        Err(MountError::Io(msg)) => return Err(MountError::Io(msg)),
+                        Err(_) => prev_tracking,
+                    };
+                    let pier_side = match guard.exchange(b"p") {
+                        Ok(raw) => synscan_proto::decode_pier_side(&raw),
+                        Err(MountError::Io(msg)) => return Err(MountError::Io(msg)),
+                        Err(_) => prev_pier_side,
+                    };
                     (tracking, pier_side)
                 } else {
                     (prev_tracking, prev_pier_side)
@@ -500,5 +504,33 @@ mod tests {
             sent.lock().unwrap().last().map(Vec::as_slice),
             Some(&[b'T', 0][..])
         );
+    }
+
+    #[tokio::test]
+    async fn poll_fails_fast_on_io_error() {
+        let (mock, sent) = MockTransport::new(vec![
+            Ok(b"00000000,20000000#".to_vec()),
+            Err(MountError::Io("timed out".into())),
+            Ok(b"2#".to_vec()),
+            Ok(b"W#".to_vec()),
+        ]);
+        let mut sess = SerialSession::new(
+            "/dev/ttyUSB0".into(),
+            Box::new(mock),
+            HandshakeInfo {
+                firmware_version: None,
+                mount_model: None,
+            },
+            48.85,
+            2.35,
+            MountLimits::default(),
+        );
+
+        let err = sess
+            .poll()
+            .await
+            .expect_err("I/O error on 'L' must fail fast");
+        assert!(matches!(err, MountError::Io(_)));
+        assert_eq!(sent.lock().unwrap().len(), 2);
     }
 }

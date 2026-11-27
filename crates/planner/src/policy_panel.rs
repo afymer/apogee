@@ -56,8 +56,7 @@ impl PlanPolicyPanel {
             .try_global::<GlobalNightPlan>()
             .map(|g| {
                 let m = g.0.read(cx);
-                let selected_targets: Vec<_> =
-                    m.selected_targets().into_iter().cloned().collect();
+                let selected_targets: Vec<_> = m.selected_targets().into_iter().cloned().collect();
                 let primary = m
                     .selected_target()
                     .cloned()

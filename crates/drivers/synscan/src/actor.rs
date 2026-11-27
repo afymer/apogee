@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use protocol::{
@@ -8,10 +9,32 @@ use tracing::{info, warn};
 
 use crate::coords::{DEFAULT_SITE_LAT_DEG, DEFAULT_SITE_LON_DEG};
 use crate::handle::MountHandle;
-use crate::serial::{SynScanSerialPort, list_serial_ports};
+use crate::serial::{SerialTransport, SynScanSerialPort, list_serial_ports};
 use crate::serial_session::{HandshakeInfo, SerialSession, handshake_transport};
 use crate::simulator::SimulatedMount;
 use crate::types::{MountError, MountEvent};
+
+type SerialOpener = Arc<
+    dyn Fn(&str, u32) -> Result<(Box<dyn SerialTransport>, HandshakeInfo), MountError>
+        + Send
+        + Sync,
+>;
+
+fn default_serial_opener(
+    path: &str,
+    baud_rate: u32,
+) -> Result<(Box<dyn SerialTransport>, HandshakeInfo), MountError> {
+    let mut serial = SynScanSerialPort::open(path, baud_rate)?;
+    let info = handshake_transport(&mut serial)?;
+    Ok((Box::new(serial), info))
+}
+
+struct ReconnectState {
+    port: String,
+    baud_rate: u32,
+    next_attempt: Instant,
+    attempt: u32,
+}
 
 enum ActiveBackend {
     None,
@@ -30,19 +53,27 @@ pub struct MountActor {
     limits: MountLimits,
     last_tick: Instant,
     consecutive_poll_errors: u32,
+    last_serial_target: Option<(String, u32)>,
+    reconnect: Option<ReconnectState>,
+    serial_opener: SerialOpener,
 }
 
 impl MountActor {
     pub fn spawn() -> MountHandle {
-        Self::spawn_inner(false)
+        Self::spawn_inner(false, Arc::new(default_serial_opener))
     }
 
     /// Spawns a mount actor pre-connected to the built-in NEQ6-Pro simulator.
     pub fn spawn_simulated() -> MountHandle {
-        Self::spawn_inner(true)
+        Self::spawn_inner(true, Arc::new(default_serial_opener))
     }
 
-    fn spawn_inner(start_simulated: bool) -> MountHandle {
+    #[cfg(test)]
+    fn spawn_with_opener(serial_opener: SerialOpener) -> MountHandle {
+        Self::spawn_inner(false, serial_opener)
+    }
+
+    fn spawn_inner(start_simulated: bool, serial_opener: SerialOpener) -> MountHandle {
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let (initial_status, initial_telemetry, initial_backend) = if start_simulated {
             let mut sim = SimulatedMount::default();
@@ -75,6 +106,9 @@ impl MountActor {
             limits: MountLimits::default(),
             last_tick: Instant::now(),
             consecutive_poll_errors: 0,
+            last_serial_target: None,
+            reconnect: None,
+            serial_opener,
         };
 
         tokio::spawn(async move { actor.run().await });
@@ -144,6 +178,8 @@ impl MountActor {
             MountCommand::Disconnect => {
                 self.backend = ActiveBackend::None;
                 self.consecutive_poll_errors = 0;
+                self.last_serial_target = None;
+                self.reconnect = None;
                 self.set_status(MountStatus::Disconnected);
                 let _ = self.telemetry_tx.send(None);
                 info!("Mount disconnected");
@@ -311,9 +347,40 @@ impl MountActor {
         }
     }
 
+    async fn open_serial_session(
+        &self,
+        port: &str,
+        baud_rate: u32,
+    ) -> Result<SerialSession, String> {
+        let baud = if baud_rate == 0 { 9600 } else { baud_rate };
+        let path = port.to_string();
+        let opener = self.serial_opener.clone();
+        let open_res = tokio::task::spawn_blocking(move || (opener)(&path, baud)).await;
+
+        match open_res {
+            Ok(Ok((transport, info))) => {
+                info!(
+                    "Connected to SynScan mount on {port} (model={:?}, fw={:?})",
+                    info.mount_model, info.firmware_version
+                );
+                Ok(SerialSession::new(
+                    port.to_string(),
+                    transport,
+                    info,
+                    self.site_lat_deg,
+                    self.site_lon_deg,
+                    self.limits,
+                ))
+            }
+            Ok(Err(err)) => Err(err.to_string()),
+            Err(join_err) => Err(format!("Serial connect task failed: {join_err}")),
+        }
+    }
+
     async fn connect(&mut self, driver: MountDriverKind, port: String, baud_rate: u32) {
         self.backend = ActiveBackend::None;
         self.consecutive_poll_errors = 0;
+        self.reconnect = None;
         let display_port = if driver == MountDriverKind::Simulator {
             "simulator".to_string()
         } else {
@@ -323,6 +390,7 @@ impl MountActor {
 
         match driver {
             MountDriverKind::Simulator => {
+                self.last_serial_target = None;
                 let mut sim = SimulatedMount::default();
                 sim.limits = self.limits;
                 sim.set_site(self.site_lat_deg, self.site_lon_deg);
@@ -335,41 +403,14 @@ impl MountActor {
             }
             MountDriverKind::SynScanSerial => {
                 let baud = if baud_rate == 0 { 9600 } else { baud_rate };
-                let path = port.clone();
-                let open_res = tokio::task::spawn_blocking(
-                    move || -> Result<(SynScanSerialPort, HandshakeInfo), MountError> {
-                        let mut serial = SynScanSerialPort::open(&path, baud)?;
-                        let info = handshake_transport(&mut serial)?;
-                        Ok((serial, info))
-                    },
-                )
-                .await;
-
-                match open_res {
-                    Ok(Ok((serial, info))) => {
-                        info!(
-                            "Connected to SynScan mount on {port} (model={:?}, fw={:?})",
-                            info.mount_model, info.firmware_version
-                        );
-                        let session = SerialSession::new(
-                            port,
-                            Box::new(serial),
-                            info,
-                            self.site_lat_deg,
-                            self.site_lon_deg,
-                            self.limits,
-                        );
+                self.last_serial_target = Some((port.clone(), baud));
+                match self.open_serial_session(&port, baud).await {
+                    Ok(session) => {
                         self.backend = ActiveBackend::Serial(session);
                         self.set_status(MountStatus::Ready);
                         self.poll_backend().await;
                     }
-                    Ok(Err(err)) => {
-                        let msg = err.to_string();
-                        self.set_status(MountStatus::Error(msg.clone()));
-                        self.emit_error(msg);
-                    }
-                    Err(join_err) => {
-                        let msg = format!("Serial connect task failed: {join_err}");
+                    Err(msg) => {
                         self.set_status(MountStatus::Error(msg.clone()));
                         self.emit_error(msg);
                     }
@@ -384,7 +425,39 @@ impl MountActor {
         self.last_tick = now;
 
         match &mut self.backend {
-            ActiveBackend::None => {}
+            ActiveBackend::None => {
+                if let Some(ref mut r) = self.reconnect
+                    && now >= r.next_attempt
+                {
+                    let port = r.port.clone();
+                    let baud_rate = r.baud_rate;
+                    let attempt = r.attempt;
+                    info!("Attempting SynScan auto-reconnect #{attempt} on {port}...");
+                    self.set_status(MountStatus::Connecting { port: port.clone() });
+                    match self.open_serial_session(&port, baud_rate).await {
+                        Ok(mut session) => {
+                            self.reconnect = None;
+                            self.consecutive_poll_errors = 0;
+                            self.set_status(MountStatus::Ready);
+                            if let Ok(telemetry) = session.poll().await {
+                                let _ = self.telemetry_tx.send(Some(telemetry));
+                            }
+                            self.backend = ActiveBackend::Serial(session);
+                        }
+                        Err(err) => {
+                            let backoff_secs = (2u64 << attempt.min(3)).min(15);
+                            if let Some(ref mut r) = self.reconnect {
+                                r.attempt = attempt.saturating_add(1);
+                                r.next_attempt = Instant::now() + Duration::from_secs(backoff_secs);
+                            }
+                            warn!(
+                                "SynScan auto-reconnect #{attempt} failed ({err}); retrying in {backoff_secs}s"
+                            );
+                            self.set_status(MountStatus::Error(err));
+                        }
+                    }
+                }
+            }
             ActiveBackend::Simulator(sim) => {
                 sim.step(dt);
                 let telemetry = sim.telemetry();
@@ -404,16 +477,136 @@ impl MountActor {
                     );
                     self.set_status(MountStatus::Error(err.to_string()));
                     // After 5 consecutive I/O failures (e.g. USB unplugged), drop the dead session
-                    // instead of hammering the closed descriptor forever.
+                    // and schedule automatic reconnect if we have a serial target.
                     if self.consecutive_poll_errors >= 5 {
                         self.backend = ActiveBackend::None;
                         let _ = self.telemetry_tx.send(None);
                         self.emit_error(format!(
                             "Mount connection lost after repeated errors: {err}"
                         ));
+                        if let Some((port, baud_rate)) = self.last_serial_target.clone() {
+                            self.reconnect = Some(ReconnectState {
+                                port: port.clone(),
+                                baud_rate,
+                                next_attempt: Instant::now() + Duration::from_secs(2),
+                                attempt: 1,
+                            });
+                            self.set_status(MountStatus::Connecting { port });
+                        }
                     }
                 }
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    struct FlakyTransport {
+        polls_before_fail: usize,
+        poll_count: usize,
+    }
+
+    impl SerialTransport for FlakyTransport {
+        fn exchange(&mut self, cmd: &[u8]) -> Result<Vec<u8>, MountError> {
+            match cmd {
+                b"e" => {
+                    self.poll_count += 1;
+                    if self.poll_count > self.polls_before_fail {
+                        return Err(MountError::Io("usb unplugged".into()));
+                    }
+                    Ok(b"00000000,20000000#".to_vec())
+                }
+                b"L" => Ok(b"0#".to_vec()),
+                b"t" => Ok(vec![2, b'#']),
+                b"p" => Ok(b"W#".to_vec()),
+                _ => Ok(b"#".to_vec()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_reconnects_after_repeated_poll_errors() {
+        let open_calls = Arc::new(AtomicUsize::new(0));
+        let open_calls_clone = open_calls.clone();
+
+        let opener: SerialOpener = Arc::new(move |_port, _baud| {
+            let call = open_calls_clone.fetch_add(1, Ordering::SeqCst);
+            let polls_before_fail = if call == 0 { 1 } else { 100 };
+            Ok((
+                Box::new(FlakyTransport {
+                    polls_before_fail,
+                    poll_count: 0,
+                }),
+                HandshakeInfo {
+                    firmware_version: Some("4.39.21".into()),
+                    mount_model: Some("EQ6 / NEQ6-Pro".into()),
+                },
+            ))
+        });
+
+        let handle = MountActor::spawn_with_opener(opener);
+        let mut status_rx = handle.status();
+
+        handle
+            .send_command(MountCommand::Connect {
+                driver: MountDriverKind::SynScanSerial,
+                port: "/dev/ttyUSB0".into(),
+                baud_rate: 9600,
+            })
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(6), async {
+            while open_calls.load(Ordering::SeqCst) < 2 || *status_rx.borrow() != MountStatus::Ready
+            {
+                status_rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("mount actor should auto-reconnect after poll failures");
+
+        assert!(open_calls.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[tokio::test]
+    async fn explicit_disconnect_cancels_auto_reconnect() {
+        let open_calls = Arc::new(AtomicUsize::new(0));
+        let open_calls_clone = open_calls.clone();
+
+        let opener: SerialOpener = Arc::new(move |_port, _baud| {
+            open_calls_clone.fetch_add(1, Ordering::SeqCst);
+            Ok((
+                Box::new(FlakyTransport {
+                    polls_before_fail: 0,
+                    poll_count: 0,
+                }),
+                HandshakeInfo {
+                    firmware_version: None,
+                    mount_model: None,
+                },
+            ))
+        });
+
+        let handle = MountActor::spawn_with_opener(opener);
+        handle
+            .send_command(MountCommand::Connect {
+                driver: MountDriverKind::SynScanSerial,
+                port: "/dev/ttyUSB0".into(),
+                baud_rate: 9600,
+            })
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        handle.send_command(MountCommand::Disconnect).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        assert_eq!(*handle.status().borrow(), MountStatus::Disconnected);
+        assert_eq!(open_calls.load(Ordering::SeqCst), 1);
     }
 }

@@ -82,7 +82,6 @@ impl SynScanSerialPort {
 
         let fd = file.as_raw_fd();
         configure_termios(fd, baud_rate)?;
-        clear_nonblock(fd)?;
         Ok(Self { file })
     }
 }
@@ -91,7 +90,6 @@ impl SynScanSerialPort {
 impl SerialTransport for SynScanSerialPort {
     /// Sends a SynScan command and reads bytes until the `#` terminator (or timeout).
     fn exchange(&mut self, cmd: &[u8]) -> Result<Vec<u8>, MountError> {
-        use std::io::{Read, Write};
         use std::os::unix::io::AsRawFd;
 
         let fd = self.file.as_raw_fd();
@@ -102,95 +100,153 @@ impl SerialTransport for SynScanSerialPort {
             libc::tcflush(fd, libc::TCIFLUSH);
         }
 
-        self.file
-            .write_all(cmd)
-            .map_err(|e| MountError::Io(format!("Serial write failed: {e}")))?;
-        self.file
-            .flush()
-            .map_err(|e| MountError::Io(format!("Serial flush failed: {e}")))?;
-
-        let mut response = Vec::with_capacity(32);
-        let mut byte = [0u8; 1];
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
-
-        loop {
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                break;
-            }
-            let remaining_ms = deadline
-                .saturating_duration_since(now)
-                .as_millis()
-                .min(i32::MAX as u128) as i32;
-
-            let mut pfd = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: `pfd` is a valid single-element stack struct for `fd`.
-            let poll_rc = unsafe { libc::poll(&raw mut pfd, 1, remaining_ms.max(1)) };
-            if poll_rc < 0 {
-                let err = std::io::Error::last_os_error();
-                if err.kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(MountError::Io(format!("Serial poll failed: {err}")));
-            }
-            if poll_rc == 0 {
-                break;
-            }
-            if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
-                return Err(MountError::Io("Serial device disconnected".into()));
-            }
-
-            match self.file.read(&mut byte) {
-                Ok(0) => {
-                    return Err(MountError::Io(
-                        "Serial device returned EOF (disconnected)".into(),
-                    ));
-                }
-                Ok(_) => {
-                    response.push(byte[0]);
-                    if byte[0] == b'#' {
-                        return Ok(response);
-                    }
-                    if response.len() >= 128 {
-                        return Err(MountError::Protocol(
-                            "Response exceeded 128 bytes without '#' terminator".into(),
-                        ));
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(MountError::Io(format!("Serial read failed: {e}"))),
-            }
-        }
-
-        Err(MountError::Io(
-            "Timed out waiting for SynScan '#' response".into(),
-        ))
+        let timeout = std::time::Duration::from_millis(1200);
+        write_all_with_timeout(fd, cmd, timeout)?;
+        read_until_hash_with_timeout(fd, timeout)
     }
 }
 
 #[cfg(unix)]
-fn clear_nonblock(fd: std::os::unix::io::RawFd) -> Result<(), MountError> {
-    // SAFETY: `fd` is a valid open file descriptor.
-    unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags < 0 {
-            return Err(MountError::Io(format!(
-                "fcntl(F_GETFL) failed: {}",
-                std::io::Error::last_os_error()
-            )));
+fn write_all_with_timeout(
+    fd: std::os::unix::io::RawFd,
+    data: &[u8],
+    timeout: std::time::Duration,
+) -> Result<(), MountError> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut written = 0usize;
+
+    while written < data.len() {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Err(MountError::Io(
+                "Timed out writing to SynScan serial port".into(),
+            ));
         }
-        if libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) < 0 {
-            return Err(MountError::Io(format!(
-                "fcntl(F_SETFL) failed: {}",
-                std::io::Error::last_os_error()
-            )));
+        let remaining_ms = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
+
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: `pfd` is a valid single-element stack struct for `fd`.
+        let poll_rc = unsafe { libc::poll(&raw mut pfd, 1, remaining_ms.max(1)) };
+        if poll_rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(MountError::Io(format!("Serial write poll failed: {err}")));
+        }
+        if poll_rc == 0 {
+            return Err(MountError::Io(
+                "Timed out writing to SynScan serial port".into(),
+            ));
+        }
+        if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
+            return Err(MountError::Io("Serial device disconnected".into()));
+        }
+
+        let remaining = &data[written..];
+        // SAFETY: `fd` is valid and `remaining` is a valid byte slice.
+        let n = unsafe {
+            libc::write(
+                fd,
+                remaining.as_ptr().cast::<libc::c_void>(),
+                remaining.len(),
+            )
+        };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+            ) {
+                continue;
+            }
+            return Err(MountError::Io(format!("Serial write failed: {err}")));
+        }
+        written += n as usize;
+    }
+
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_until_hash_with_timeout(
+    fd: std::os::unix::io::RawFd,
+    timeout: std::time::Duration,
+) -> Result<Vec<u8>, MountError> {
+    let mut response = Vec::with_capacity(32);
+    let mut byte = [0u8; 1];
+    let deadline = std::time::Instant::now() + timeout;
+
+    loop {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining_ms = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
+
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` is a valid single-element stack struct for `fd`.
+        let poll_rc = unsafe { libc::poll(&raw mut pfd, 1, remaining_ms.max(1)) };
+        if poll_rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(MountError::Io(format!("Serial poll failed: {err}")));
+        }
+        if poll_rc == 0 {
+            break;
+        }
+        if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
+            return Err(MountError::Io("Serial device disconnected".into()));
+        }
+
+        // SAFETY: `fd` is valid and `byte` is a 1-byte stack buffer.
+        let n = unsafe { libc::read(fd, byte.as_mut_ptr().cast::<libc::c_void>(), 1) };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+            ) {
+                continue;
+            }
+            return Err(MountError::Io(format!("Serial read failed: {err}")));
+        }
+        if n == 0 {
+            return Err(MountError::Io(
+                "Serial device returned EOF (disconnected)".into(),
+            ));
+        }
+
+        response.push(byte[0]);
+        if byte[0] == b'#' {
+            return Ok(response);
+        }
+        if response.len() >= 128 {
+            return Err(MountError::Protocol(
+                "Response exceeded 128 bytes without '#' terminator".into(),
+            ));
         }
     }
-    Ok(())
+
+    Err(MountError::Io(
+        "Timed out waiting for SynScan '#' response".into(),
+    ))
 }
 
 #[cfg(unix)]
@@ -260,5 +316,58 @@ impl SynScanSerialPort {
 impl SerialTransport for SynScanSerialPort {
     fn exchange(&mut self, _cmd: &[u8]) -> Result<Vec<u8>, MountError> {
         Err(MountError::UnsupportedPlatform)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_all_with_timeout_returns_error_when_buffer_is_full() {
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: `fds` is a valid 2-element array.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let read_fd = fds[0];
+        let write_fd = fds[1];
+
+        // Set write end to non-blocking.
+        // SAFETY: `write_fd` is a valid open pipe descriptor.
+        unsafe {
+            let flags = libc::fcntl(write_fd, libc::F_GETFL);
+            assert!(flags >= 0);
+            assert_eq!(
+                libc::fcntl(write_fd, libc::F_SETFL, flags | libc::O_NONBLOCK),
+                0
+            );
+        }
+
+        // Fill the pipe buffer completely.
+        let chunk = [b'x'; 4096];
+        loop {
+            // SAFETY: `write_fd` is valid and `chunk` is a valid byte slice.
+            let n = unsafe {
+                libc::write(write_fd, chunk.as_ptr().cast::<libc::c_void>(), chunk.len())
+            };
+            if n < 0 {
+                let err = std::io::Error::last_os_error();
+                assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+                break;
+            }
+        }
+
+        let start = std::time::Instant::now();
+        let res = write_all_with_timeout(write_fd, b"Kx", std::time::Duration::from_millis(80));
+        let elapsed = start.elapsed();
+
+        // SAFETY: `read_fd` and `write_fd` are valid open descriptors.
+        unsafe {
+            libc::close(read_fd);
+            libc::close(write_fd);
+        }
+
+        assert!(matches!(res, Err(MountError::Io(_))));
+        assert!(elapsed >= std::time::Duration::from_millis(60));
+        assert!(elapsed < std::time::Duration::from_secs(2));
     }
 }
