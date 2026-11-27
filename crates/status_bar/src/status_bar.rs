@@ -30,13 +30,54 @@ pub struct PlanetariumTelemetry {
     pub cursor: Option<CursorSkyCoords>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeteoFetchIndicator {
+    pub state: LogicState,
+    pub label: SharedString,
+}
+
 pub struct PlanetariumStatusModel {
     telemetry: Option<PlanetariumTelemetry>,
+    meteo_feedback: Option<MeteoFetchIndicator>,
+    meteo_feedback_seq: u64,
 }
 
 impl PlanetariumStatusModel {
     pub fn new() -> Self {
-        Self { telemetry: None }
+        Self {
+            telemetry: None,
+            meteo_feedback: None,
+            meteo_feedback_seq: 0,
+        }
+    }
+
+    pub fn meteo_feedback(&self) -> Option<&MeteoFetchIndicator> {
+        self.meteo_feedback.as_ref()
+    }
+
+    pub fn set_meteo_feedback(
+        &mut self,
+        feedback: Option<MeteoFetchIndicator>,
+        auto_clear_after: Option<std::time::Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        self.meteo_feedback_seq = self.meteo_feedback_seq.wrapping_add(1);
+        let seq = self.meteo_feedback_seq;
+        self.meteo_feedback = feedback;
+        cx.notify();
+
+        if let (Some(duration), true) = (auto_clear_after, self.meteo_feedback.is_some()) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(duration).await;
+                let _ = this.update(cx, |model: &mut PlanetariumStatusModel, cx| {
+                    if model.meteo_feedback_seq == seq {
+                        model.meteo_feedback = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     pub fn telemetry(&self) -> Option<PlanetariumTelemetry> {
@@ -351,6 +392,10 @@ impl Render for StatusBar {
                 (model.show_frame_profiler(), model.is_frame_profiler_open())
             });
 
+        let meteo_feedback = cx
+            .try_global::<GlobalPlanetariumStatus>()
+            .and_then(|g| g.0.read(cx).meteo_feedback().cloned());
+
         h_flex()
             .w_full()
             .h_7()
@@ -368,7 +413,11 @@ impl Render for StatusBar {
                     .child(Divider::vertical())
                     .child(StatusIndicator::new(mount_logic, mount_text))
                     .child(Divider::vertical())
-                    .child(StatusIndicator::new(camera_logic, camera_text)),
+                    .child(StatusIndicator::new(camera_logic, camera_text))
+                    .when_some(meteo_feedback, |el, fb| {
+                        el.child(Divider::vertical())
+                            .child(StatusIndicator::new(fb.state, fb.label))
+                    }),
             )
             .child(
                 right_items

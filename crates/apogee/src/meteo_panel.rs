@@ -1,9 +1,10 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use components::LogicState;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, IntoElement, Render, Window, div, prelude::*, px, rgb, svg,
+    Hsla, IntoElement, Render, SharedString, Window, div, prelude::*, px, rgb, svg,
 };
 use meteo::{
     AstroForecast, ForecastCache, ForecastLocation, HourlyForecast, OpenMeteoProvider,
@@ -12,6 +13,7 @@ use meteo::{
 use observer::GlobalObserver;
 use planetarium::CloudFieldSnapshot;
 use settings::{GlobalSettings, QuickLayer, ToggleMeteo};
+use status_bar::{GlobalPlanetariumStatus, MeteoFetchIndicator};
 use ui::{
     ActiveTheme, Button, ButtonCommon, ButtonSize, ButtonStyle, Clickable, IconButton, IconName,
     IconSize, LabelSize, Tooltip, h_flex, v_flex,
@@ -100,6 +102,15 @@ impl MeteoModel {
                 forecast: Arc::new(cached),
                 is_stale_fallback: false,
             };
+            push_status_feedback(
+                LogicState::Valid,
+                format!(
+                    "Meteo: Cached ({:.2}°, {:.2}°)",
+                    loc.latitude_deg, loc.longitude_deg
+                ),
+                Some(Duration::from_secs(5)),
+                cx,
+            );
             cx.notify();
             return;
         }
@@ -113,6 +124,15 @@ impl MeteoModel {
             self.status = MeteoStatus::Loading;
             cx.notify();
         }
+        push_status_feedback(
+            LogicState::Pending,
+            format!(
+                "Meteo: Fetching ({:.2}°, {:.2}°)…",
+                loc.latitude_deg, loc.longitude_deg
+            ),
+            None,
+            cx,
+        );
 
         let provider = self.provider.clone();
         let cache = self.cache.clone();
@@ -137,6 +157,15 @@ impl MeteoModel {
                             forecast: forecast_arc,
                             is_stale_fallback: false,
                         };
+                        push_status_feedback(
+                            LogicState::Valid,
+                            format!(
+                                "Meteo: Updated ({:.2}°, {:.2}°)",
+                                loc.latitude_deg, loc.longitude_deg
+                            ),
+                            Some(Duration::from_secs(6)),
+                            cx,
+                        );
                     }
                     Ok(Err(err)) => {
                         tracing::warn!("Meteo fetch failed: {err}");
@@ -145,12 +174,30 @@ impl MeteoModel {
                                 forecast: Arc::new(stale),
                                 is_stale_fallback: true,
                             };
+                            push_status_feedback(
+                                LogicState::Invalid,
+                                "Meteo: Fetch failed (using cache)",
+                                Some(Duration::from_secs(8)),
+                                cx,
+                            );
                         } else {
                             model.status = MeteoStatus::Error(err.to_string());
+                            push_status_feedback(
+                                LogicState::Invalid,
+                                "Meteo: Fetch failed",
+                                Some(Duration::from_secs(8)),
+                                cx,
+                            );
                         }
                     }
                     Err(join_err) => {
                         model.status = MeteoStatus::Error(format!("Task failed: {join_err}"));
+                        push_status_feedback(
+                            LogicState::Invalid,
+                            "Meteo: Fetch failed",
+                            Some(Duration::from_secs(8)),
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -860,6 +907,23 @@ fn index_color(idx: u8) -> Hsla {
         rgb(0xfbbf24).into()
     } else {
         rgb(0xf87171).into()
+    }
+}
+
+fn push_status_feedback(
+    state: LogicState,
+    label: impl Into<SharedString>,
+    auto_clear: Option<Duration>,
+    cx: &mut App,
+) {
+    if let Some(status) = cx
+        .try_global::<GlobalPlanetariumStatus>()
+        .map(|g| g.0.clone())
+    {
+        let label = label.into();
+        status.update(cx, |model, cx| {
+            model.set_meteo_feedback(Some(MeteoFetchIndicator { state, label }), auto_clear, cx);
+        });
     }
 }
 
