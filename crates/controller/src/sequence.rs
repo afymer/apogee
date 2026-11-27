@@ -82,6 +82,7 @@ async fn wait_for_mount_slew_settle(
     timeout_label: &str,
 ) -> Result<(), String> {
     let mut telem_rx = mount.telemetry();
+    let mut status_rx = mount.status();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     let mut saw_slewing = false;
     let settle_grace = tokio::time::Instant::now() + Duration::from_millis(1500);
@@ -89,6 +90,13 @@ async fn wait_for_mount_slew_settle(
     loop {
         if *cancel_rx.borrow() {
             return Err(format!("Cancelled during {timeout_label}"));
+        }
+
+        let current_status = status_rx.borrow().clone();
+        if current_status != MountStatus::Ready {
+            return Err(format!(
+                "Mount disconnected during {timeout_label}: {current_status:?}"
+            ));
         }
 
         if let Some(current) = telem_rx.borrow().as_ref() {
@@ -115,6 +123,7 @@ async fn wait_for_mount_slew_settle(
                     return Err(format!("Cancelled during {timeout_label}"));
                 }
             }
+            _ = status_rx.changed() => {}
             _ = telem_rx.changed() => {}
             () = tokio::time::sleep(poll_wait) => {}
         }

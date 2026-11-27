@@ -1238,3 +1238,88 @@ async fn test_sequence_executes_autofocus_plate_solve_and_wait_stages() {
     assert_eq!(st.current_step, 4);
     let _ = StageKind::Capture;
 }
+
+#[tokio::test]
+async fn test_night_plan_slew_fails_fast_on_mount_disconnect() {
+    use protocol::{
+        MountCommand, MountStatus, MountTelemetry, NightPlan, NightPlanRunRequest, PlannedTarget,
+        SequencePhase, SequenceStep,
+    };
+    use synscan::MountHandle;
+
+    let camera_handle = gphoto::actor::CameraActor::spawn_simulated();
+    let (mount_cmd_tx, mut mount_cmd_rx) = mpsc::channel(16);
+    let (mount_status_tx, mount_status_rx) = watch::channel(MountStatus::Ready);
+    let initial_telem = MountTelemetry {
+        is_slewing: true,
+        is_parked: false,
+        ..MountTelemetry::default()
+    };
+    let (_telem_tx, mount_telem_rx) = watch::channel(Some(initial_telem));
+    let (mount_event_tx, _) = tokio::sync::broadcast::channel(16);
+    let mount_handle = MountHandle::new(
+        mount_cmd_tx,
+        mount_status_rx,
+        mount_telem_rx,
+        mount_event_tx,
+    );
+
+    tokio::spawn(async move {
+        while let Some(cmd) = mount_cmd_rx.recv().await {
+            if matches!(cmd, MountCommand::SlewToEquatorial { .. }) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let _ = mount_status_tx.send(MountStatus::Error("serial lost".into()));
+                break;
+            }
+        }
+    });
+
+    let controller_handle = Controller::spawn_with_mount(camera_handle, mount_handle);
+    let mut seq_rx = controller_handle.sequence_status();
+
+    let plan = NightPlan {
+        id: "plan-disconnect".into(),
+        name: "Disconnect Test".into(),
+        targets: vec![PlannedTarget {
+            id: "t1".into(),
+            name: "M42".into(),
+            ra_deg: 83.82,
+            dec_deg: -5.39,
+            enabled: true,
+            start_unix_secs: 0,
+            slew_to_target: true,
+            auto_meridian_flip: false,
+            color_hue_deg: 0.0,
+            rotation_deg: None,
+            steps: vec![SequenceStep::capture(
+                FrameType::Light,
+                1,
+                Duration::from_millis(10),
+                Some(800),
+                Duration::ZERO,
+            )],
+        }],
+        ..NightPlan::default()
+    };
+
+    controller_handle
+        .start_night_plan(NightPlanRunRequest {
+            run_id: 99,
+            plan,
+            start_immediately: true,
+        })
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        seq_rx
+            .wait_for(|s| {
+                s.as_ref()
+                    .is_some_and(|st| st.phase == SequencePhase::Failed)
+            })
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("NightPlan should fail fast when mount disconnects mid-slew");
+}

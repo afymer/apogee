@@ -361,8 +361,13 @@ impl Controller {
         self.current_pause_tx = None;
         self.current_plan_tx = None;
         if let Some(abort) = self.current_abort_handle.take() {
-            abort.abort();
-            info!("Aborted running capture task");
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                if !abort.is_finished() {
+                    abort.abort();
+                    info!("Force-aborted capture task after cooperative cancel grace period");
+                }
+            });
         }
         self.current_job = None;
         if was_sequence {
