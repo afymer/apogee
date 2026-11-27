@@ -15,6 +15,7 @@ hifitime.workspace = true
 planetarium.workspace = true
 celestial.workspace = true
 horizon.workspace = true
+optics.workspace = true
 observer.workspace = true
 settings.workspace = true
 planner.workspace = true

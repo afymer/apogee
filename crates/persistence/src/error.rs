@@ -31,6 +31,10 @@ pub enum PersistenceError {
     #[error("horizon background {0:?} not found")]
     HorizonNotFound(String),
 
+    /// Requested optical train or gear ID does not exist.
+    #[error("optical train or gear {0:?} not found")]
+    OpticsNotFound(String),
+
     /// Cannot delete the sole remaining observatory profile.
     #[error("cannot delete the last remaining observatory profile")]
     CannotDeleteLastProfile,

@@ -1,0 +1,19 @@
+[package]
+name = "optics"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+gpui.workspace = true
+ui.workspace = true
+theme.workspace = true
+persistence.workspace = true
+components.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

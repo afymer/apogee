@@ -2,9 +2,10 @@ use gpui::{App, AppContext, Context, Entity, Global};
 use persistence::{
     AppSettings, AtmosphereSettings, CloudsSettings, DEFAULT_ATMOSPHERE_STRENGTH,
     DEFAULT_CLOUDS_OPACITY, DEFAULT_DSO_OPACITY, DEFAULT_GRID_OPACITY, DEFAULT_GROUND_OPACITY,
-    DEFAULT_HIPS_SURVEY_OPACITY, DEFAULT_HORIZON_OPACITY, DEFAULT_SOLAR_SYSTEM_OPACITY,
-    DEFAULT_STARS_OPACITY, DEFAULT_TRAJECTORIES_OPACITY, DebugSettings, DocumentStore, DsoSettings,
-    GridLayerSettings, GroundSettings, HorizonLayerSettings, KeymapSettings, PlanetariumSettings,
+    DEFAULT_HIPS_SURVEY_OPACITY, DEFAULT_HORIZON_OPACITY, DEFAULT_OPTICS_OVERLAY_OPACITY,
+    DEFAULT_SOLAR_SYSTEM_OPACITY, DEFAULT_STARS_OPACITY, DEFAULT_TRAJECTORIES_OPACITY,
+    DebugSettings, DocumentStore, DsoSettings, GridLayerSettings, GroundSettings,
+    HorizonLayerSettings, KeymapSettings, OpticsOverlaySettings, PlanetariumSettings,
     SolarSystemSettings, StarsSettings, SurveySettings, TrajectoriesSettings,
 };
 
@@ -568,6 +569,51 @@ impl SettingsModel {
     pub fn commit_trajectories_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
         let clamped = sanitize_unit(opacity, DEFAULT_TRAJECTORIES_OPACITY);
         self.settings.planetarium.trajectories.opacity = clamped;
+        self.persist();
+        cx.notify();
+    }
+
+    /// Returns the optical train FOV overlay settings.
+    pub fn optics_overlay(&self) -> OpticsOverlaySettings {
+        self.settings.planetarium.optics_overlay
+    }
+
+    /// Returns whether the optical train FOV overlay is enabled.
+    pub fn optics_overlay_enabled(&self) -> bool {
+        self.settings.planetarium.optics_overlay.enabled
+    }
+
+    /// Returns the configured optical train FOV overlay opacity in `[0.0, 1.0]`.
+    pub fn optics_overlay_opacity(&self) -> f32 {
+        self.settings.planetarium.optics_overlay.opacity
+    }
+
+    /// Returns the effective optical train FOV overlay opacity (`0.0` when disabled).
+    pub fn effective_optics_overlay_opacity(&self) -> f32 {
+        self.settings.planetarium.optics_overlay.effective_opacity()
+    }
+
+    /// Sets whether the optical train FOV overlay is enabled and persists the change.
+    pub fn set_optics_overlay_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.update(
+            |settings| settings.planetarium.optics_overlay.enabled = enabled,
+            cx,
+        );
+    }
+
+    /// Updates optical train FOV overlay opacity in memory during interactive slider dragging without persisting.
+    pub fn preview_optics_overlay_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        let clamped = sanitize_unit(opacity, DEFAULT_OPTICS_OVERLAY_OPACITY);
+        if (self.settings.planetarium.optics_overlay.opacity - clamped).abs() > 1e-6 {
+            self.settings.planetarium.optics_overlay.opacity = clamped;
+            cx.notify();
+        }
+    }
+
+    /// Sets optical train FOV overlay opacity, persists immediately to disk, and notifies observers.
+    pub fn commit_optics_overlay_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        let clamped = sanitize_unit(opacity, DEFAULT_OPTICS_OVERLAY_OPACITY);
+        self.settings.planetarium.optics_overlay.opacity = clamped;
         self.persist();
         cx.notify();
     }

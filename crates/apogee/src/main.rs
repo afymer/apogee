@@ -72,6 +72,11 @@ fn main() {
         }
 
         {
+            let _span = ::tracing::info_span!("optics_init").entered();
+            optics::init(cx);
+        }
+
+        {
             let _span = ::tracing::info_span!("observer_init").entered();
             observer::init(cx);
         }

@@ -291,6 +291,7 @@ dependencies = [
  "meteo",
  "mount_viewer",
  "observer",
+ "optics",
  "planetarium",
  "planner",
  "protocol",
@@ -5856,6 +5857,7 @@ dependencies = [
  "gpui",
  "horizon",
  "jiff",
+ "optics",
  "persistence",
  "theme",
  "tracing",
@@ -5938,6 +5940,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "optics"
+version = "0.1.0"
+dependencies = [
+ "components",
+ "gpui",
+ "persistence",
+ "theme",
+ "tokio",
+ "tracing",
+ "ui",
 ]
 
 [[package]]

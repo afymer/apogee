@@ -8,7 +8,8 @@ use gpui::{
 use persistence::{
     AppSettings, DEFAULT_ATMOSPHERE_STRENGTH, DEFAULT_DSO_OPACITY, DEFAULT_GRID_OPACITY,
     DEFAULT_GROUND_OPACITY, DEFAULT_HIPS_SURVEY_OPACITY, DEFAULT_HORIZON_OPACITY,
-    DEFAULT_SOLAR_SYSTEM_OPACITY, DEFAULT_STARS_OPACITY, DEFAULT_TRAJECTORIES_OPACITY,
+    DEFAULT_OPTICS_OVERLAY_OPACITY, DEFAULT_SOLAR_SYSTEM_OPACITY, DEFAULT_STARS_OPACITY,
+    DEFAULT_TRAJECTORIES_OPACITY,
 };
 use ui::{
     ActiveTheme, Button, ButtonStyle, Color, Divider, DividerColor, Icon, IconButton, IconName,
@@ -418,6 +419,39 @@ fn default_categories() -> Vec<SettingsCategory> {
                                 min: 0.0,
                                 max: 1.0,
                                 default: DEFAULT_TRAJECTORIES_OPACITY,
+                                format: |v| format!("{:.0}%", v * 100.0),
+                            },
+                        },
+                    ],
+                },
+                SettingsSection {
+                    title: "Optical Train Overlay",
+                    items: vec![
+                        SettingItem {
+                            id: "planetarium_optics_overlay_enabled",
+                            title: "Show Optical Train FOV",
+                            description: "Display the active optical train's camera sensor frame or eyepiece field stop in the planetarium.",
+                            control: SettingControl::Switch {
+                                get: |settings| settings.planetarium.optics_overlay.enabled,
+                                set: |model, value, cx| model.set_optics_overlay_enabled(value, cx),
+                                default: true,
+                            },
+                        },
+                        SettingItem {
+                            id: "planetarium_optics_overlay_opacity",
+                            title: "Optical Train Overlay Opacity",
+                            description: "Adjust the opacity of the optical train FOV overlay.",
+                            control: SettingControl::Slider {
+                                get: |settings| settings.planetarium.optics_overlay.opacity,
+                                preview: |model, value, cx| {
+                                    model.preview_optics_overlay_opacity(value, cx);
+                                },
+                                commit: |model, value, cx| {
+                                    model.commit_optics_overlay_opacity(value, cx);
+                                },
+                                min: 0.0,
+                                max: 1.0,
+                                default: DEFAULT_OPTICS_OVERLAY_OPACITY,
                                 format: |v| format!("{:.0}%", v * 100.0),
                             },
                         },

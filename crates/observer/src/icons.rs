@@ -104,6 +104,12 @@ pub const ICON_HORIZON: &[u8] = br##"<svg width="24" height="24" viewBox="0 0 24
   <circle cx="7" cy="6.5" r="1.1" fill="black"/>
 </svg>"##;
 
+/// Optical train / sensor frame micro-icon.
+pub const ICON_OPTICS: &[u8] = br##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect x="3.5" y="5.5" width="17" height="13" rx="1.8" stroke="black" stroke-width="1.6"/>
+  <path d="M12 8.2V10.4M12 13.6V15.8M8.2 12H10.4M13.6 12H15.8" stroke="black" stroke-width="1.4" stroke-linecap="round"/>
+</svg>"##;
+
 /// Returns the embedded SVG bytes for a given [`ObservatoryIcon`].
 pub fn observatory_icon_svg(icon: ObservatoryIcon) -> &'static [u8] {
     match icon {

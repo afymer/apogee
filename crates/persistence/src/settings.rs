@@ -37,6 +37,9 @@ pub const DEFAULT_GRID_OPACITY: f32 = 1.0;
 /// Default normalized opacity for selected-object trajectory curves and event markers.
 pub const DEFAULT_TRAJECTORIES_OPACITY: f32 = 1.0;
 
+/// Default normalized opacity for optical train FOV overlays in the planetarium.
+pub const DEFAULT_OPTICS_OVERLAY_OPACITY: f32 = 0.85;
+
 fn default_schema_version() -> u32 {
     SETTINGS_SCHEMA_VERSION
 }
@@ -83,6 +86,10 @@ fn default_grid_opacity() -> f32 {
 
 fn default_trajectories_opacity() -> f32 {
     DEFAULT_TRAJECTORIES_OPACITY
+}
+
+fn default_optics_overlay_opacity() -> f32 {
+    DEFAULT_OPTICS_OVERLAY_OPACITY
 }
 
 fn sanitize_unit_interval(value: &mut f32, default: f32) {
@@ -435,6 +442,38 @@ impl TrajectoriesSettings {
     }
 }
 
+/// Optical train FOV overlay settings in the planetarium.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OpticsOverlaySettings {
+    /// Whether the active optical train FOV overlay is displayed.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Normalized optical train overlay opacity multiplier in `[0.0, 1.0]`.
+    #[serde(default = "default_optics_overlay_opacity")]
+    pub opacity: f32,
+}
+
+impl Default for OpticsOverlaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            opacity: DEFAULT_OPTICS_OVERLAY_OPACITY,
+        }
+    }
+}
+
+impl OpticsOverlaySettings {
+    /// Clamps finite opacity into `[0.0, 1.0]` and resets non-finite values to the default.
+    pub fn sanitize(&mut self) {
+        sanitize_unit_interval(&mut self.opacity, DEFAULT_OPTICS_OVERLAY_OPACITY);
+    }
+
+    /// Returns the effective opacity in `[0.0, 1.0]`, or `0.0` when disabled.
+    pub fn effective_opacity(&self) -> f32 {
+        effective_unit_interval(self.enabled, self.opacity, DEFAULT_OPTICS_OVERLAY_OPACITY)
+    }
+}
+
 /// Planetarium viewport visual and rendering settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlanetariumSettings {
@@ -471,6 +510,9 @@ pub struct PlanetariumSettings {
     /// Selected-object trajectory overlay settings.
     #[serde(default)]
     pub trajectories: TrajectoriesSettings,
+    /// Active optical train FOV overlay settings.
+    #[serde(default)]
+    pub optics_overlay: OpticsOverlaySettings,
 }
 
 /// Debugging and viewport diagnostic settings.
@@ -540,5 +582,6 @@ impl Persistable for AppSettings {
         self.planetarium.altaz_grid.sanitize();
         self.planetarium.equatorial_grid.sanitize();
         self.planetarium.trajectories.sanitize();
+        self.planetarium.optics_overlay.sanitize();
     }
 }

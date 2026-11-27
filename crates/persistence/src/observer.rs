@@ -522,6 +522,8 @@ pub struct ObservatoryProfile {
     pub timezone: TimezoneConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horizon_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optical_train_id: Option<String>,
     #[serde(default)]
     pub source: ProfileSource,
     #[serde(default = "default_revision")]
@@ -561,6 +563,7 @@ impl Default for ObserverCatalog {
                     location: GeoLocation::default(),
                     timezone: TimezoneConfig::default(),
                     horizon_id: None,
+                    optical_train_id: None,
                     source: ProfileSource::Local,
                     revision: 1,
                     updated_at_unix_ms: 0,
@@ -572,6 +575,7 @@ impl Default for ObserverCatalog {
                     location: GeoLocation::new(48.4047, 2.7016, 92.0),
                     timezone: TimezoneConfig::default(),
                     horizon_id: None,
+                    optical_train_id: None,
                     source: ProfileSource::Local,
                     revision: 1,
                     updated_at_unix_ms: 0,
@@ -605,6 +609,14 @@ impl Persistable for ObserverCatalog {
                     profile.horizon_id = None;
                 } else if trimmed_h.len() != hid.len() {
                     *hid = trimmed_h.to_string();
+                }
+            }
+            if let Some(otid) = profile.optical_train_id.as_mut() {
+                let trimmed_o = otid.trim();
+                if trimmed_o.is_empty() {
+                    profile.optical_train_id = None;
+                } else if trimmed_o.len() != otid.len() {
+                    *otid = trimmed_o.to_string();
                 }
             }
             let trimmed = profile.name.trim();
@@ -644,6 +656,7 @@ impl ObserverCatalog {
                     location: GeoLocation::new(45.0, lon, 115.0),
                     timezone: TimezoneConfig::default(),
                     horizon_id: None,
+                    optical_train_id: None,
                     source: ProfileSource::Local,
                     revision: 1,
                     updated_at_unix_ms: 0,
@@ -655,6 +668,7 @@ impl ObserverCatalog {
                     location: GeoLocation::new(44.57, field_lon, 92.0),
                     timezone: TimezoneConfig::default(),
                     horizon_id: None,
+                    optical_train_id: None,
                     source: ProfileSource::Local,
                     revision: 1,
                     updated_at_unix_ms: 0,
@@ -772,6 +786,28 @@ impl ObserverCatalog {
         Ok(profile)
     }
 
+    /// Assigns or clears the optical train template linked to a profile.
+    pub fn set_optical_train(
+        &mut self,
+        id: &str,
+        optical_train_id: Option<String>,
+    ) -> Result<&ObservatoryProfile, PersistenceError> {
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
+            return Err(PersistenceError::ProfileNotFound(id.to_string()));
+        };
+        profile.optical_train_id = optical_train_id.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+        profile.revision = profile.revision.saturating_add(1);
+        profile.updated_at_unix_ms = now_unix_ms();
+        Ok(profile)
+    }
+
     /// Creates a new local profile, activates it, and returns a reference to it.
     pub fn create_profile(
         &mut self,
@@ -793,6 +829,7 @@ impl ObserverCatalog {
             location: location.sanitized(),
             timezone: TimezoneConfig::default(),
             horizon_id: None,
+            optical_train_id: None,
             source: ProfileSource::Local,
             revision: 1,
             updated_at_unix_ms: now_unix_ms(),

@@ -119,6 +119,11 @@ impl ObserverModel {
         self.catalog.active_profile().horizon_id.as_deref()
     }
 
+    /// Returns the active profile's linked optical train template ID, if any.
+    pub fn active_optical_train_id(&self) -> Option<&str> {
+        self.catalog.active_profile().optical_train_id.as_deref()
+    }
+
     /// Converts the active location into a celestial [`GeodeticPosition`].
     pub fn geodetic_position(&self) -> GeodeticPosition {
         let loc = self.active_location();
@@ -637,6 +642,27 @@ impl ObserverModel {
         if self
             .catalog
             .set_horizon(&active_id, normalized.map(ToString::to_string))
+            .is_ok()
+        {
+            self.persist();
+            cx.notify();
+        }
+    }
+
+    /// Links or clears the optical train template assigned to the active observatory profile.
+    pub fn set_active_optical_train(
+        &mut self,
+        optical_train_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let active_id = self.catalog.active_profile_id.clone();
+        let normalized = optical_train_id.map(str::trim).filter(|s| !s.is_empty());
+        if self.active_profile().optical_train_id.as_deref() == normalized {
+            return;
+        }
+        if self
+            .catalog
+            .set_optical_train(&active_id, normalized.map(ToString::to_string))
             .is_ok()
         {
             self.persist();

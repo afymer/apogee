@@ -12,6 +12,7 @@ use gpui::{
 use horizon::{GlobalHorizons, open_horizon_manager_window};
 use jiff::ToSpan;
 use jiff::civil::Date;
+use optics::{GlobalOptics, open_optics_manager_window};
 use persistence::{
     CoordinateAxis, GeoLocation, ObservatoryIcon, ObservatoryProfile, TimezoneConfig,
     parse_coordinate, parse_elevation_m, parse_utc_offset_minutes,
@@ -23,7 +24,7 @@ use ui::{
 };
 
 use crate::icons::{
-    ICON_ELEVATION, ICON_HORIZON, ICON_LATITUDE, ICON_LONGITUDE, observatory_icon_svg,
+    ICON_ELEVATION, ICON_HORIZON, ICON_LATITUDE, ICON_LONGITUDE, ICON_OPTICS, observatory_icon_svg,
     render_svg_icon,
 };
 use crate::sky_time_slider::{SkyTimeSlider, SkyTimeSliderEvent};
@@ -62,6 +63,9 @@ pub struct ObserverPopover {
     horizon_dropdown_open: bool,
     horizon_trigger_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     horizon_dropdown_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    optics_dropdown_open: bool,
+    optics_trigger_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    optics_dropdown_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     calendar_open: bool,
     calendar_view_year: i32,
     calendar_view_month: u32,
@@ -175,6 +179,13 @@ impl ObserverPopover {
             .detach();
         }
 
+        if let Some(optics_entity) = cx.try_global::<GlobalOptics>().map(|g| g.0.clone()) {
+            cx.observe_in(&optics_entity, window, |_this, _model, _window, cx| {
+                cx.notify();
+            })
+            .detach();
+        }
+
         if let Some(prefs) = cx
             .try_global::<crate::GlobalVisibilityGraphPrefs>()
             .map(|g| g.0.clone())
@@ -230,6 +241,9 @@ impl ObserverPopover {
             horizon_dropdown_open: false,
             horizon_trigger_bounds: Arc::new(Mutex::new(None)),
             horizon_dropdown_bounds: Arc::new(Mutex::new(None)),
+            optics_dropdown_open: false,
+            optics_trigger_bounds: Arc::new(Mutex::new(None)),
+            optics_dropdown_bounds: Arc::new(Mutex::new(None)),
             calendar_open: false,
             calendar_view_year: initial_year,
             calendar_view_month: initial_month,
@@ -240,6 +254,14 @@ impl ObserverPopover {
 
     fn horizon_dropdown_contains(&self, pos: Point<Pixels>) -> bool {
         self.horizon_dropdown_bounds
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|b| b.contains(&pos))
+    }
+
+    fn optics_dropdown_contains(&self, pos: Point<Pixels>) -> bool {
+        self.optics_dropdown_bounds
             .lock()
             .ok()
             .and_then(|g| *g)
@@ -751,6 +773,7 @@ impl ObserverPopover {
             self.editing_lon = false;
             self.utc_editing = false;
             self.horizon_dropdown_open = false;
+            self.optics_dropdown_open = false;
             self.calendar_open = false;
             self.utc_reset_task = None;
             self.utc_pre_reset = None;
@@ -1086,6 +1109,7 @@ impl ObserverPopover {
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.profile_editor = None;
                         this.horizon_dropdown_open = false;
+                        this.optics_dropdown_open = false;
                         this.calendar_open = false;
                         this.editing_lat = false;
                         this.editing_lon = false;
@@ -2136,6 +2160,7 @@ impl ObserverPopover {
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.horizon_dropdown_open = !this.horizon_dropdown_open;
                                 if this.horizon_dropdown_open {
+                                    this.optics_dropdown_open = false;
                                     this.calendar_open = false;
                                 }
                                 cx.notify();
@@ -2315,6 +2340,276 @@ impl ObserverPopover {
                     }),
             )
     }
+
+    fn render_optics_band(
+        &self,
+        active: &ObservatoryProfile,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let accent: Hsla = rgb(0xc084fc).into();
+
+        let (trains, selected_resolved) = cx
+            .try_global::<GlobalOptics>()
+            .map(|g| {
+                let model = g.0.read(cx);
+                let list: Vec<(
+                    persistence::OpticalTrain,
+                    Option<persistence::ResolvedOpticalTrain>,
+                )> = model
+                    .trains()
+                    .iter()
+                    .map(|tr| (tr.clone(), model.resolve_train(&tr.id)))
+                    .collect();
+                let sel = active
+                    .optical_train_id
+                    .as_deref()
+                    .and_then(|id| model.resolve_train(id));
+                (list, sel)
+            })
+            .unwrap_or_default();
+
+        let selected_label = selected_resolved
+            .as_ref()
+            .map(|r| format!("{} ({})", r.train_name, r.compact_summary()))
+            .unwrap_or_else(|| "None".to_string());
+        let selected_id = selected_resolved.as_ref().map(|r| r.train_id.clone());
+        let is_open = self.optics_dropdown_open;
+        if !is_open {
+            if let Ok(mut guard) = self.optics_dropdown_bounds.lock() {
+                *guard = None;
+            }
+        }
+
+        let trigger_bounds_store = self.optics_trigger_bounds.clone();
+        let dropdown_bounds_store = self.optics_dropdown_bounds.clone();
+        let viewport_h = f32::from(window.viewport_size().height);
+        let open_upward = self
+            .optics_trigger_bounds
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|b| f32::from(b.origin.y) + f32::from(b.size.height) + 200.0 > viewport_h);
+
+        let manage_id_row = selected_id.clone();
+
+        v_flex()
+            .w_full()
+            .gap_1p5()
+            .child(section_eyebrow("OPTICAL TRAIN", cx))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(
+                        div().absolute().inset_0().child(
+                            canvas(
+                                move |bounds, _window, _cx| {
+                                    if let Ok(mut guard) = trigger_bounds_store.lock() {
+                                        *guard = Some(bounds);
+                                    }
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .size_full(),
+                        ),
+                    )
+                    .child(
+                        h_flex()
+                            .id("optics_dropdown_trigger")
+                            .w_full()
+                            .h(px(28.0))
+                            .px_2()
+                            .gap_1p5()
+                            .items_center()
+                            .justify_between()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(colors.surface_background.opacity(0.75))
+                            .border_1()
+                            .border_color(if is_open {
+                                accent.opacity(0.75)
+                            } else {
+                                colors.border_variant
+                            })
+                            .hover(|s| {
+                                s.bg(colors.element_hover)
+                                    .border_color(colors.border_focused)
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.optics_dropdown_open = !this.optics_dropdown_open;
+                                if this.optics_dropdown_open {
+                                    this.horizon_dropdown_open = false;
+                                    this.calendar_open = false;
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(render_svg_icon(
+                                        ICON_OPTICS,
+                                        px(14.0),
+                                        if selected_resolved.is_some() {
+                                            accent
+                                        } else {
+                                            colors.text_muted
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.0))
+                                            .text_color(if selected_resolved.is_some() {
+                                                colors.text
+                                            } else {
+                                                colors.text_muted
+                                            })
+                                            .child(selected_label),
+                                    ),
+                            )
+                            .child(
+                                Icon::new(if is_open {
+                                    IconName::ChevronUp
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                            ),
+                    )
+                    .when(is_open, |el| {
+                        el.child(
+                            gpui::deferred(
+                                v_flex()
+                                    .id("optics_dropdown_panel")
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .when(open_upward, |el| el.bottom(px(32.0)))
+                                    .when(!open_upward, |el| el.top(px(32.0)))
+                                    .occlude()
+                                    .shadow_lg()
+                                    .p_1()
+                                    .gap_0p5()
+                                    .rounded_lg()
+                                    .bg(colors.elevated_surface_background.alpha(1.0))
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        div().absolute().inset_0().child(
+                                            canvas(
+                                                move |bounds, _window, _cx| {
+                                                    if let Ok(mut guard) =
+                                                        dropdown_bounds_store.lock()
+                                                    {
+                                                        *guard = Some(bounds);
+                                                    }
+                                                },
+                                                |_, (), _, _| {},
+                                            )
+                                            .size_full(),
+                                        ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .id("optics_dropdown_scroll")
+                                            .w_full()
+                                            .max_h(px(152.0))
+                                            .overflow_y_scroll()
+                                            .gap_0p5()
+                                            .child(horizon_dropdown_option(
+                                                "optics_opt_none",
+                                                "None",
+                                                None,
+                                                selected_id.is_none(),
+                                                cx,
+                                                cx.listener(|this, _event, _window, cx| {
+                                                    this.optics_dropdown_open = false;
+                                                    let observer =
+                                                        cx.global::<GlobalObserver>().0.clone();
+                                                    observer.update(cx, |model, cx| {
+                                                        model.set_active_optical_train(None, cx);
+                                                    });
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                            .children(trains.into_iter().enumerate().map(
+                                                |(idx, (tr, res))| {
+                                                    let tid = tr.id.clone();
+                                                    let is_active = selected_id.as_deref()
+                                                        == Some(tid.as_str());
+                                                    let sub = res.map(|r| r.compact_summary());
+                                                    let click_id = tid.clone();
+                                                    horizon_dropdown_option(
+                                                        ("optics_opt_item", idx),
+                                                        tr.name,
+                                                        sub,
+                                                        is_active,
+                                                        cx,
+                                                        cx.listener(
+                                                            move |this, _event, _window, cx| {
+                                                                this.optics_dropdown_open = false;
+                                                                let observer = cx
+                                                                    .global::<GlobalObserver>()
+                                                                    .0
+                                                                    .clone();
+                                                                observer.update(cx, |model, cx| {
+                                                                    model.set_active_optical_train(
+                                                                        Some(&click_id),
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                                cx.notify();
+                                                            },
+                                                        ),
+                                                    )
+                                                },
+                                            )),
+                                    )
+                                    .child(Divider::horizontal())
+                                    .child(
+                                        h_flex()
+                                            .id("optics_dropdown_manage_row")
+                                            .w_full()
+                                            .px_2()
+                                            .py_1()
+                                            .items_center()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(colors.element_hover))
+                                            .on_click(cx.listener(
+                                                move |this, _event, _window, cx| {
+                                                    this.dismiss(cx);
+                                                    open_optics_manager_window(
+                                                        manage_id_row.clone(),
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(colors.text)
+                                                    .child("Manage Optical Trains…"),
+                                            ),
+                                    ),
+                            )
+                            .with_priority(10),
+                        )
+                    }),
+            )
+    }
 }
 
 impl Render for ObserverPopover {
@@ -2347,8 +2642,10 @@ impl Render for ObserverPopover {
                 MouseButton::Left,
                 cx.listener(|this, _event: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus_handle, cx);
-                    if this.horizon_dropdown_open || this.calendar_open {
+                    if this.horizon_dropdown_open || this.optics_dropdown_open || this.calendar_open
+                    {
                         this.horizon_dropdown_open = false;
+                        this.optics_dropdown_open = false;
                         this.calendar_open = false;
                         cx.notify();
                     }
@@ -2358,6 +2655,9 @@ impl Render for ObserverPopover {
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                 if this.horizon_dropdown_open && this.horizon_dropdown_contains(event.position) {
+                    return;
+                }
+                if this.optics_dropdown_open && this.optics_dropdown_contains(event.position) {
                     return;
                 }
                 if this.calendar_open && this.calendar_dropdown_contains(event.position) {
@@ -2385,6 +2685,9 @@ impl Render for ObserverPopover {
                     } else if this.horizon_dropdown_open {
                         this.horizon_dropdown_open = false;
                         cx.notify();
+                    } else if this.optics_dropdown_open {
+                        this.optics_dropdown_open = false;
+                        cx.notify();
                     } else if this.calendar_open {
                         this.calendar_open = false;
                         cx.notify();
@@ -2405,6 +2708,8 @@ impl Render for ObserverPopover {
             .child(self.render_coordinates_band(active.location, cx))
             .child(Divider::horizontal())
             .child(self.render_horizon_band(&active, window, cx))
+            .child(Divider::horizontal())
+            .child(self.render_optics_band(&active, window, cx))
     }
 }
 

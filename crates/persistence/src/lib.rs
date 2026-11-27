@@ -3,6 +3,7 @@ pub mod error;
 pub mod horizon;
 pub mod mount;
 pub mod observer;
+pub mod optics;
 pub mod plan;
 pub mod settings;
 pub mod store;
@@ -24,15 +25,20 @@ pub use observer::{
     estimate_longitude_from_utc_offset_minutes, estimate_utc_offset_minutes_from_longitude,
     parse_coordinate, parse_elevation_m, parse_utc_offset_minutes,
 };
+pub use optics::{
+    CameraGear, EyepieceGear, MountGear, MountType, OPTICS_SCHEMA_VERSION, OpticalReceiver,
+    OpticalTrain, OpticsCatalog, ResolvedOpticalTrain, ResolvedReceiver, TelescopeGear,
+    format_angle_compact,
+};
 pub use plan::{PLAN_SCHEMA_VERSION, PlannerCatalog};
 pub use settings::{
     AppSettings, AtmosphereSettings, CloudsSettings, DEFAULT_ATMOSPHERE_STRENGTH,
     DEFAULT_CLOUDS_OPACITY, DEFAULT_DSO_OPACITY, DEFAULT_GRID_OPACITY, DEFAULT_GROUND_OPACITY,
-    DEFAULT_HIPS_SURVEY_OPACITY, DEFAULT_HORIZON_OPACITY, DEFAULT_SOLAR_SYSTEM_OPACITY,
-    DEFAULT_STARS_OPACITY, DEFAULT_TRAJECTORIES_OPACITY, DebugSettings, DsoSettings,
-    GridLayerSettings, GroundSettings, HorizonLayerSettings, KeymapSettings, PlanetariumSettings,
-    SETTINGS_SCHEMA_VERSION, SolarSystemSettings, StarsSettings, SurveySettings,
-    TrajectoriesSettings,
+    DEFAULT_HIPS_SURVEY_OPACITY, DEFAULT_HORIZON_OPACITY, DEFAULT_OPTICS_OVERLAY_OPACITY,
+    DEFAULT_SOLAR_SYSTEM_OPACITY, DEFAULT_STARS_OPACITY, DEFAULT_TRAJECTORIES_OPACITY,
+    DebugSettings, DsoSettings, GridLayerSettings, GroundSettings, HorizonLayerSettings,
+    KeymapSettings, OpticsOverlaySettings, PlanetariumSettings, SETTINGS_SCHEMA_VERSION,
+    SolarSystemSettings, StarsSettings, SurveySettings, TrajectoriesSettings,
 };
 pub use store::{DocumentStore, Persistable};
 pub use tz_offset::lookup_standard_utc_offset_minutes;
@@ -202,6 +208,7 @@ mod tests {
             location: GeoLocation::new(48.8, 2.3, 70.0),
             timezone: TimezoneConfig::default(),
             horizon_id: None,
+            optical_train_id: None,
             source: ProfileSource::Remote {
                 endpoint: "ws://192.168.1.42:4000/ws".to_string(),
                 last_synced_unix_ms: Some(1_000),
@@ -422,6 +429,10 @@ mod tests {
                 trajectories: TrajectoriesSettings {
                     enabled: false,
                     opacity: 0.70,
+                },
+                optics_overlay: OpticsOverlaySettings {
+                    enabled: false,
+                    opacity: 0.60,
                 },
             },
             debug: DebugSettings {
@@ -788,6 +799,116 @@ mod tests {
             enabled: false,
             opacity: 0.6,
             show_line: true,
+        };
+        assert_eq!(disabled.effective_opacity(), 0.0);
+    }
+
+    #[test]
+    fn optics_catalog_default_math_and_crud() {
+        let dir = temp_test_dir();
+        let store = DocumentStore::open_dir(dir.clone());
+
+        let mut catalog = OpticsCatalog::default();
+        assert_eq!(catalog.mounts.len(), 1);
+        assert_eq!(catalog.telescopes.len(), 1);
+        assert_eq!(catalog.cameras.len(), 1);
+        assert_eq!(catalog.eyepieces.len(), 3);
+        assert_eq!(catalog.trains.len(), 3);
+
+        // TS-Optics 80/480 + Canon EOS 7D (22.3x14.9mm, 4.3um)
+        let cam_train = catalog.resolve_train("neq6-ts80-eos7d").unwrap();
+        assert!((cam_train.effective_focal_length_mm - 480.0).abs() < 1e-9);
+        assert!((cam_train.effective_focal_ratio - 6.0).abs() < 1e-9);
+        match cam_train.receiver {
+            ResolvedReceiver::Camera {
+                fov_width_deg,
+                fov_height_deg,
+                pixel_scale_arcsec,
+                rotation_deg,
+                ..
+            } => {
+                assert!((fov_width_deg - 2.6613).abs() < 1e-3);
+                assert!((fov_height_deg - 1.7784).abs() < 1e-3);
+                assert!((pixel_scale_arcsec - 1.8478).abs() < 1e-3);
+                assert_eq!(rotation_deg, 0.0);
+            }
+            ResolvedReceiver::Eyepiece { .. } => panic!("expected camera receiver"),
+        }
+
+        // TS-Optics 80/480 + 25mm 52deg Plossl
+        let ep_train = catalog.resolve_train("neq6-ts80-25mm").unwrap();
+        match ep_train.receiver {
+            ResolvedReceiver::Eyepiece {
+                true_fov_deg,
+                magnification,
+                exit_pupil_mm,
+                ..
+            } => {
+                assert!((magnification - 19.2).abs() < 1e-9);
+                assert!((true_fov_deg - 52.0 / 19.2).abs() < 1e-9);
+                assert!((exit_pupil_mm - 80.0 / 19.2).abs() < 1e-9);
+            }
+            ResolvedReceiver::Camera { .. } => panic!("expected eyepiece receiver"),
+        }
+
+        // Focal modifier 0.8x widens FOV and lowers focal length.
+        let reducer = catalog.create_train(
+            "TS 80/480 0.8x + EOS 7D",
+            Some("neq6-pro".to_string()),
+            "ts-optics-80-480".to_string(),
+            0.8,
+            OpticalReceiver::Camera {
+                camera_id: "canon-eos-7d".to_string(),
+                rotation_deg: 45.0,
+            },
+        );
+        let reducer_id = reducer.id.clone();
+        let resolved_reducer = catalog.resolve_train(&reducer_id).unwrap();
+        assert!((resolved_reducer.effective_focal_length_mm - 384.0).abs() < 1e-9);
+        assert!((resolved_reducer.effective_focal_ratio - 4.8).abs() < 1e-9);
+
+        store.save(&catalog).expect("save optics catalog");
+        let loaded: OpticsCatalog = store.load().expect("load optics catalog");
+        assert_eq!(loaded, catalog);
+
+        // ObserverCatalog links and sanitizes optical_train_id.
+        let mut observers = ObserverCatalog::default();
+        assert_eq!(observers.active_profile().optical_train_id, None);
+        observers
+            .set_optical_train("backyard", Some(reducer_id.clone()))
+            .expect("set_optical_train succeeds");
+        assert_eq!(
+            observers.active_profile().optical_train_id.as_deref(),
+            Some(reducer_id.as_str())
+        );
+        observers
+            .set_optical_train("backyard", Some("  ".to_string()))
+            .expect("clear empty optical_train_id succeeds");
+        assert_eq!(observers.active_profile().optical_train_id, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_optics_overlay_backcompat_and_sanitization() {
+        let store = DocumentStore::in_memory();
+        let defaults = store.load_or_default::<AppSettings>();
+        assert!(defaults.planetarium.optics_overlay.enabled);
+        assert_eq!(
+            defaults.planetarium.optics_overlay.opacity,
+            DEFAULT_OPTICS_OVERLAY_OPACITY
+        );
+
+        let mut o = OpticsOverlaySettings {
+            enabled: true,
+            opacity: f32::NAN,
+        };
+        o.sanitize();
+        assert_eq!(o.opacity, DEFAULT_OPTICS_OVERLAY_OPACITY);
+
+        let disabled = OpticsOverlaySettings {
+            enabled: false,
+            opacity: 0.7,
         };
         assert_eq!(disabled.effective_opacity(), 0.0);
     }

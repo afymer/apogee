@@ -24,6 +24,7 @@ use gpui::{
 };
 use horizon::GlobalHorizons;
 use observer::{GlobalObserver, ObserverClock, ObserverModel};
+use optics::{GlobalOptics, MountType, ResolvedOpticalTrain, ResolvedReceiver};
 use planetarium::{
     BevyBridge, DsoRenderParams, DsoSpatialIndex, HorizonImageData, HorizonLayerData,
     ObserverClockSpec, PickedDso, PickedSolarSystemBody, PickedStar, PlanetariumCamera,
@@ -529,6 +530,13 @@ impl PlanetariumPanel {
             if let Some(entity) = horizons_entity {
                 cx.observe(&entity, |this: &mut Self, _model, cx| {
                     this.sync_horizon_to_bridge(cx);
+                    cx.notify();
+                })
+                .detach();
+            }
+
+            if let Some(optics_entity) = cx.try_global::<GlobalOptics>().map(|g| g.0.clone()) {
+                cx.observe(&optics_entity, |_this: &mut Self, _model, cx| {
                     cx.notify();
                 })
                 .detach();
@@ -2068,6 +2076,31 @@ impl Render for PlanetariumPanel {
             cx,
         );
 
+        let optics_opacity = cx
+            .try_global::<GlobalSettings>()
+            .map_or(0.85, |g| g.0.read(cx).effective_optics_overlay_opacity());
+        let optical_train_overlay = if optics_opacity > 1e-3
+            && let Some((bw, bh)) = proj_size
+            && bw > 20.0
+            && bh > 20.0
+            && let Some(train_id) = cx
+                .try_global::<GlobalObserver>()
+                .and_then(|g| g.0.read(cx).active_optical_train_id().map(str::to_string))
+            && let Some(resolved) = cx
+                .try_global::<GlobalOptics>()
+                .and_then(|g| g.0.read(cx).resolve_train(&train_id))
+        {
+            Some(self.render_optical_train_overlay(
+                &resolved,
+                &self.latest_view_info,
+                (bw, bh),
+                optics_opacity,
+                cx,
+            ))
+        } else {
+            None
+        };
+
         let hovered_overlay = self
             .hovered_object
             .as_ref()
@@ -2347,6 +2380,7 @@ impl Render for PlanetariumPanel {
                 }
             }))
             .child(dso_labels_overlay)
+            .when_some(optical_train_overlay, |el, overlay| el.child(overlay))
             .when_some(trajectory_overlay, |el, overlay| {
                 let TrajectoryOverlay {
                     srgb,
@@ -2999,6 +3033,199 @@ fn paint_directional_mount_arrow(
     }
 }
 
+/// Computes the sky-aligned `(right_2d, up_2d)` unit vectors in camera XY space at the viewport center.
+fn sky_aligned_basis(
+    view_info: &PlanetariumViewInfo,
+    mount_type: MountType,
+) -> ((f64, f64), (f64, f64)) {
+    let ref_cam = match mount_type {
+        MountType::Equatorial => view_info.camera_to_icrs.transpose() * DVec3::Z,
+        MountType::AltAz => view_info.camera_to_topo.transpose() * DVec3::Z,
+    };
+    let len = ref_cam.x.hypot(ref_cam.y);
+    let up_2d = if len > 1e-4 {
+        (ref_cam.x / len, ref_cam.y / len)
+    } else {
+        (0.0, 1.0)
+    };
+    let right_2d = (up_2d.1, -up_2d.0);
+    (right_2d, up_2d)
+}
+
+/// Projects the 4 edges of a rectangular camera sensor FOV into logical viewport coordinates.
+#[allow(clippy::too_many_arguments)]
+fn project_camera_fov_edges(
+    view_info: &PlanetariumViewInfo,
+    fov_width_deg: f64,
+    fov_height_deg: f64,
+    rotation_deg: f64,
+    right_2d: (f64, f64),
+    up_2d: (f64, f64),
+    bw: f64,
+    bh: f64,
+) -> [Vec<(f64, f64)>; 4] {
+    let (sin_r, cos_r) = rotation_deg.to_radians().sin_cos();
+    let rx = right_2d.0 * cos_r + up_2d.0 * sin_r;
+    let ry = right_2d.1 * cos_r + up_2d.1 * sin_r;
+    let ux = -right_2d.0 * sin_r + up_2d.0 * cos_r;
+    let uy = -right_2d.1 * sin_r + up_2d.1 * cos_r;
+
+    let tx = (fov_width_deg.to_radians() * 0.5).tan();
+    let ty = (fov_height_deg.to_radians() * 0.5).tan();
+
+    let project_uv = |u: f64, v: f64| -> Option<(f64, f64)> {
+        let cx = u * tx * rx + v * ty * ux;
+        let cy = u * tx * ry + v * ty * uy;
+        let v_cam = DVec3::new(cx, cy, 1.0).normalize();
+        let (nx, ny) = view_info.projection.project_cam_dir(v_cam)?;
+        Some(((nx * 0.5 + 0.5) * bw, (0.5 - ny * 0.5) * bh))
+    };
+
+    const STEPS: usize = 20;
+    let mut edges: [Vec<(f64, f64)>; 4] = Default::default();
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    for edge_idx in 0..4 {
+        let (u0, v0) = corners[edge_idx];
+        let (u1, v1) = corners[(edge_idx + 1) % 4];
+        for s in 0..=STEPS {
+            let t = s as f64 / STEPS as f64;
+            let u = u0 + (u1 - u0) * t;
+            let v = v0 + (v1 - v0) * t;
+            if let Some(pt) = project_uv(u, v) {
+                edges[edge_idx].push(pt);
+            }
+        }
+    }
+    edges
+}
+
+/// Computes the projected eyepiece field-stop radius in logical pixels.
+fn eyepiece_projected_radius_px(
+    view_info: &PlanetariumViewInfo,
+    true_fov_deg: f64,
+    bh: f64,
+) -> Option<f64> {
+    let theta_rad = (true_fov_deg * 0.5).to_radians();
+    if !theta_rad.is_finite() || theta_rad <= 0.0 || theta_rad >= std::f64::consts::PI * 0.95 {
+        return None;
+    }
+    let scale = view_info.projection.scale_factor().max(1e-12);
+    let r_ndc_y = view_info.projection.radial_distance(theta_rad) / scale;
+    let r_px = r_ndc_y * (bh * 0.5);
+    (r_px.is_finite() && r_px >= 2.0).then_some(r_px)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_camera_fov_overlay(
+    bounds: Bounds<Pixels>,
+    edges: &[Vec<(f64, f64)>; 4],
+    right_2d: (f64, f64),
+    up_2d: (f64, f64),
+    rotation_deg: f64,
+    accent: Hsla,
+    opacity: f32,
+    window: &mut Window,
+) {
+    let ox = f32::from(bounds.origin.x);
+    let oy = f32::from(bounds.origin.y);
+    let cx = ox + f32::from(bounds.size.width) * 0.5;
+    let cy = oy + f32::from(bounds.size.height) * 0.5;
+
+    let halo_color = rgb(0x050811).alpha(0.55 * opacity);
+    let stroke_color = accent.opacity(0.92 * opacity);
+
+    for edge in edges {
+        if edge.len() < 2 {
+            continue;
+        }
+        let mut halo = gpui::PathBuilder::stroke(px(3.0));
+        let mut line = gpui::PathBuilder::stroke(px(1.5));
+        for (i, &(x, y)) in edge.iter().enumerate() {
+            let pt = point(px(ox + x as f32), px(oy + y as f32));
+            if i == 0 {
+                halo.move_to(pt);
+                line.move_to(pt);
+            } else {
+                halo.line_to(pt);
+                line.line_to(pt);
+            }
+        }
+        if let Ok(b) = halo.build() {
+            window.paint_path(b, halo_color);
+        }
+        if let Ok(b) = line.build() {
+            window.paint_path(b, stroke_color);
+        }
+    }
+
+    // Subtle open center crosshair
+    let (sin_r, cos_r) = rotation_deg.to_radians().sin_cos();
+    let rx = (right_2d.0 * cos_r + up_2d.0 * sin_r) as f32;
+    let ry = (right_2d.1 * cos_r + up_2d.1 * sin_r) as f32;
+    let ux = (-right_2d.0 * sin_r + up_2d.0 * cos_r) as f32;
+    let uy = (-right_2d.1 * sin_r + up_2d.1 * cos_r) as f32;
+
+    let mut cross = gpui::PathBuilder::stroke(px(1.2));
+    for (dx, dy) in [(rx, -ry), (-rx, ry), (ux, -uy), (-ux, uy)] {
+        cross.move_to(point(px(cx + dx * 6.0), px(cy + dy * 6.0)));
+        cross.line_to(point(px(cx + dx * 15.0), px(cy + dy * 15.0)));
+    }
+    if let Ok(b) = cross.build() {
+        window.paint_path(b, accent.opacity(0.65 * opacity));
+    }
+}
+
+fn paint_eyepiece_fov_overlay(
+    bounds: Bounds<Pixels>,
+    r_px: f64,
+    right_2d: (f64, f64),
+    up_2d: (f64, f64),
+    accent: Hsla,
+    opacity: f32,
+    window: &mut Window,
+) {
+    let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+    let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+    let r = r_px as f32;
+
+    let mut halo = gpui::PathBuilder::stroke(px(3.0));
+    let mut circle = gpui::PathBuilder::stroke(px(1.5));
+    const SEGS: usize = 96;
+    for i in 0..=SEGS {
+        let a = (i as f32 / SEGS as f32) * std::f32::consts::TAU;
+        let pt = point(px(cx + a.cos() * r), px(cy + a.sin() * r));
+        if i == 0 {
+            halo.move_to(pt);
+            circle.move_to(pt);
+        } else {
+            halo.line_to(pt);
+            circle.line_to(pt);
+        }
+    }
+    if let Ok(b) = halo.build() {
+        window.paint_path(b, rgb(0x050811).alpha(0.55 * opacity));
+    }
+    if let Ok(b) = circle.build() {
+        window.paint_path(b, accent.opacity(0.92 * opacity));
+    }
+
+    if r >= 20.0 {
+        let mut ticks = gpui::PathBuilder::stroke(px(1.3));
+        for (dx, dy) in [
+            (right_2d.0 as f32, -right_2d.1 as f32),
+            (-right_2d.0 as f32, right_2d.1 as f32),
+            (up_2d.0 as f32, -up_2d.1 as f32),
+            (-up_2d.0 as f32, up_2d.1 as f32),
+        ] {
+            ticks.move_to(point(px(cx + dx * (r - 7.0)), px(cy + dy * (r - 7.0))));
+            ticks.line_to(point(px(cx + dx * r), px(cy + dy * r)));
+        }
+        if let Ok(b) = ticks.build() {
+            window.paint_path(b, accent.opacity(0.75 * opacity));
+        }
+    }
+}
+
 struct TrajectoryOverlay {
     srgb: [f32; 3],
     trajectory: Arc<DailyTrajectory>,
@@ -3127,6 +3354,168 @@ impl PlanetariumPanel {
                 )
             }))
             .into_any_element()
+    }
+
+    fn render_optical_train_overlay(
+        &self,
+        resolved: &ResolvedOpticalTrain,
+        view_info: &PlanetariumViewInfo,
+        proj_dims: (f64, f64),
+        opacity: f32,
+        cx: &App,
+    ) -> AnyElement {
+        let (bw, bh) = proj_dims;
+        let colors = cx.theme().colors();
+        let popover_bg = colors.elevated_surface_background.alpha(0.84);
+        let popover_border = colors.border.alpha(0.75);
+        let text_color = colors.text;
+        let muted_text = colors.text_muted;
+
+        let (right_2d, up_2d) = sky_aligned_basis(view_info, resolved.mount_type);
+        let hud_text = format!("{} · {}", resolved.train_name, resolved.hud_detail());
+
+        match &resolved.receiver {
+            ResolvedReceiver::Camera {
+                fov_width_deg,
+                fov_height_deg,
+                rotation_deg,
+                ..
+            } => {
+                let edges = project_camera_fov_edges(
+                    view_info,
+                    *fov_width_deg,
+                    *fov_height_deg,
+                    *rotation_deg,
+                    right_2d,
+                    up_2d,
+                    bw,
+                    bh,
+                );
+                let accent: Hsla = rgb(0xc084fc).into();
+                let mut max_y = bh * 0.5;
+                for pt in &edges {
+                    for (_, y) in pt {
+                        if *y > max_y {
+                            max_y = *y;
+                        }
+                    }
+                }
+                let badge_y = (max_y + 10.0).clamp(12.0, (bh - 34.0).max(12.0));
+
+                let rot_deg = *rotation_deg;
+                div()
+                    .size_full()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(
+                        gpui::canvas(
+                            |_bounds, _window, _cx| {},
+                            move |bounds, (), window, _cx| {
+                                paint_camera_fov_overlay(
+                                    bounds, &edges, right_2d, up_2d, rot_deg, accent, opacity,
+                                    window,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(
+                                (bw * 0.5 - 150.0).clamp(12.0, (bw - 312.0).max(12.0)) as f32
+                            ))
+                            .top(px(badge_y as f32))
+                            .w(px(300.0))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(popover_bg)
+                                    .border_1()
+                                    .border_color(popover_border)
+                                    .opacity(opacity)
+                                    .child(
+                                        div().size(px(6.0)).rounded_full().flex_none().bg(accent),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_buffer(cx)
+                                            .text_size(px(10.5))
+                                            .text_color(text_color)
+                                            .whitespace_nowrap()
+                                            .child(hud_text),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            ResolvedReceiver::Eyepiece { true_fov_deg, .. } => {
+                let Some(r_px) = eyepiece_projected_radius_px(view_info, *true_fov_deg, bh) else {
+                    return gpui::Empty.into_any_element();
+                };
+                let accent: Hsla = rgb(0xf2c14e).into();
+                let badge_y = (bh * 0.5 + r_px + 10.0).clamp(12.0, (bh - 34.0).max(12.0));
+
+                div()
+                    .size_full()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(
+                        gpui::canvas(
+                            |_bounds, _window, _cx| {},
+                            move |bounds, (), window, _cx| {
+                                paint_eyepiece_fov_overlay(
+                                    bounds, r_px, right_2d, up_2d, accent, opacity, window,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(
+                                (bw * 0.5 - 150.0).clamp(12.0, (bw - 312.0).max(12.0)) as f32
+                            ))
+                            .top(px(badge_y as f32))
+                            .w(px(300.0))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(popover_bg)
+                                    .border_1()
+                                    .border_color(popover_border)
+                                    .opacity(opacity)
+                                    .child(
+                                        div().size(px(6.0)).rounded_full().flex_none().bg(accent),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_buffer(cx)
+                                            .text_size(px(10.5))
+                                            .text_color(muted_text)
+                                            .whitespace_nowrap()
+                                            .child(hud_text),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 
     fn follow_mount(&mut self, ra_deg: f64, dec_deg: f64, cx: &mut Context<Self>) {
@@ -3512,5 +3901,44 @@ mod tests {
         let night_bytes = night_img.as_bytes(0).expect("frame 0 bytes");
         assert!(night_bytes[center_idx] < day_bytes[center_idx]);
         assert_eq!(night_bytes[center_idx + 3], 255);
+    }
+
+    #[test]
+    fn optical_train_fov_projection_matches_exact_angular_size() {
+        let cam_fov_y_deg = 10.0_f64;
+        let aspect = 1.6_f32;
+        let view_info = PlanetariumViewInfo {
+            fov_deg: cam_fov_y_deg,
+            projection: celestial::projection::CameraProjection::for_fov(
+                cam_fov_y_deg.to_radians(),
+                aspect,
+            ),
+            ..PlanetariumViewInfo::default()
+        };
+
+        let bw = 1600.0;
+        let bh = 1000.0;
+        let edges = project_camera_fov_edges(
+            &view_info,
+            2.6613,
+            1.7784,
+            0.0,
+            (1.0, 0.0),
+            (0.0, 1.0),
+            bw,
+            bh,
+        );
+        let top_y = edges[2][0].1;
+        let bottom_y = edges[0][0].1;
+        let expected_half_h = ((1.7784_f64 * 0.5).to_radians().tan()
+            / (cam_fov_y_deg * 0.5).to_radians().tan())
+            * (bh * 0.5);
+        assert!(((bottom_y - top_y) * 0.5 - expected_half_h).abs() < 0.5);
+
+        let r_ep = eyepiece_projected_radius_px(&view_info, 2.7083, bh).unwrap();
+        let expected_r = ((2.7083_f64 * 0.5).to_radians().tan()
+            / (cam_fov_y_deg * 0.5).to_radians().tan())
+            * (bh * 0.5);
+        assert!((r_ep - expected_r).abs() < 0.5);
     }
 }
