@@ -90,6 +90,7 @@ pub struct MountSceneState {
     pub widgets: WidgetVisibility,
     pub sky_limits_enabled: bool,
     pub sky_limits_opacity: f32,
+    pub show_ota_sky_reticle: bool,
 }
 
 impl Default for MountSceneState {
@@ -112,6 +113,7 @@ impl Default for MountSceneState {
             widgets: WidgetVisibility::default(),
             sky_limits_enabled: true,
             sky_limits_opacity: 1.0,
+            show_ota_sky_reticle: true,
         }
     }
 }
@@ -402,7 +404,9 @@ pub fn build_scene(state: &MountSceneState) -> SceneGeometry {
         ota_aperture + ota_dir * 0.85,
         [ray_color[0], ray_color[1], ray_color[2], ray_color[3] * 0.5],
     );
-    add_infinity_reticle(&mut sky_lines, ota_dir, ray_color, 0.028);
+    if state.show_ota_sky_reticle {
+        add_infinity_reticle(&mut sky_lines, ota_dir, ray_color, 0.028);
+    }
 
     if let (Some(tgt_ra), Some(tgt_dec)) = (state.target_ra_deg, state.target_dec_deg) {
         let tgt_ha = Angle::from_degrees(state.observer_lst_deg - tgt_ra)

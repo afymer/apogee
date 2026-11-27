@@ -93,6 +93,7 @@ impl MountViewportPanel {
 
             sync_observer_to_bridge(&bridge, cx);
             sync_daemon_to_bridge(&bridge, cx);
+            sync_optics_reticle_to_bridge(&bridge, cx);
 
             let opacity_slider = cx.new(|_cx| Slider::new(1.0).default_value(1.0));
             cx.subscribe(
@@ -137,6 +138,7 @@ impl MountViewportPanel {
 
             if let Some(settings_entity) = cx.try_global::<GlobalSettings>().map(|g| g.0.clone()) {
                 cx.observe(&settings_entity, |this: &mut Self, model, cx| {
+                    sync_optics_reticle_to_bridge(&this.bridge, cx);
                     if let Some(layer) = this.active_opacity_layer {
                         if layer != QuickLayer::SkyLimits {
                             let stored = layer.stored_opacity(model.read(cx));
@@ -163,6 +165,7 @@ impl MountViewportPanel {
             if let Some(obs) = cx.try_global::<GlobalObserver>().map(|g| g.0.clone()) {
                 cx.observe(&obs, |this: &mut Self, _model, cx| {
                     sync_observer_to_bridge(&this.bridge, cx);
+                    sync_optics_reticle_to_bridge(&this.bridge, cx);
                     if this.bridge.is_mount_camera_active() {
                         cx.notify();
                     }
@@ -172,6 +175,7 @@ impl MountViewportPanel {
 
             if let Some(optics) = cx.try_global::<GlobalOptics>().map(|g| g.0.clone()) {
                 cx.observe(&optics, |this: &mut Self, _model, cx| {
+                    sync_optics_reticle_to_bridge(&this.bridge, cx);
                     if this.bridge.is_mount_camera_active() {
                         cx.notify();
                     }
@@ -956,6 +960,24 @@ impl MountViewportPanel {
             }
         }
     }
+}
+
+fn sync_optics_reticle_to_bridge(bridge: &MountViewerBridge, cx: &App) {
+    let optics_opacity = cx
+        .try_global::<GlobalSettings>()
+        .map_or(0.85, |g| g.0.read(cx).effective_optics_overlay_opacity());
+    let has_train = optics_opacity > 1e-3
+        && cx
+            .try_global::<GlobalObserver>()
+            .and_then(|g| g.0.read(cx).active_optical_train_id().map(str::to_string))
+            .and_then(|id| {
+                cx.try_global::<GlobalOptics>()
+                    .and_then(|g| g.0.read(cx).resolve_train(&id))
+            })
+            .is_some();
+    bridge.update_scene(|scene| {
+        scene.show_ota_sky_reticle = !has_train;
+    });
 }
 
 fn sync_observer_to_bridge(bridge: &MountViewerBridge, cx: &App) {
