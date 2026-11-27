@@ -94,9 +94,9 @@ impl MeteoModel {
         }
         self.last_location = Some(loc);
         let now = now_unix_secs();
-        if let Some(cached) = self
-            .cache
-            .load_if_fresh(self.provider.id(), loc, now, CACHE_TTL_SECS)
+        if let Some(cached) =
+            self.cache
+                .load_if_fresh(self.provider.cache_key(loc), loc, now, CACHE_TTL_SECS)
         {
             self.status = MeteoStatus::Ready {
                 forecast: Arc::new(cached),
@@ -169,7 +169,7 @@ impl MeteoModel {
                     }
                     Ok(Err(err)) => {
                         tracing::warn!("Meteo fetch failed: {err}");
-                        if let Some(stale) = cache.load_any(model.provider.id(), loc) {
+                        if let Some(stale) = cache.load_any(model.provider.cache_key(loc), loc) {
                             model.status = MeteoStatus::Ready {
                                 forecast: Arc::new(stale),
                                 is_stale_fallback: true,
@@ -365,15 +365,16 @@ impl MeteoPanel {
             .try_global::<GlobalSettings>()
             .is_some_and(|g| QuickLayer::Clouds.is_visible(g.0.read(cx)));
 
-        let is_stale = cx.try_global::<GlobalMeteo>().is_some_and(|g| {
-            matches!(
-                g.0.read(cx).status(),
+        let (provider_label, is_stale) = cx
+            .try_global::<GlobalMeteo>()
+            .map(|g| match g.0.read(cx).status() {
                 MeteoStatus::Ready {
-                    is_stale_fallback: true,
-                    ..
-                }
-            )
-        });
+                    forecast,
+                    is_stale_fallback,
+                } => (forecast.provider_name.clone(), *is_stale_fallback),
+                _ => ("Open-Meteo".to_string(), false),
+            })
+            .unwrap_or_else(|| ("Open-Meteo".to_string(), false));
 
         v_flex()
             .w_full()
@@ -407,9 +408,9 @@ impl MeteoPanel {
                                     .text_xs()
                                     .text_color(colors.text_muted)
                                     .child(if is_stale {
-                                        "Open-Meteo (cached)"
+                                        format!("{provider_label} (cached)")
                                     } else {
-                                        "Open-Meteo"
+                                        provider_label
                                     }),
                             ),
                     )

@@ -10,5 +10,5 @@ pub use model::{
     SpatialCloudSlice, clearoutside_url, compute_quality_score, estimate_seeing,
     estimate_transparency, meteoblue_seeing_url, wind_to_drift_uv,
 };
-pub use open_meteo::{OpenMeteoProvider, build_spatial_grid_coords};
+pub use open_meteo::{OpenMeteoProvider, build_spatial_grid_coords, is_in_france};
 pub use provider::{MeteoError, WeatherProvider};

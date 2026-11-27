@@ -21,6 +21,11 @@ pub trait WeatherProvider: Send + Sync {
     /// Stable provider identifier (used for cache keys and settings).
     fn id(&self) -> &'static str;
 
+    /// Location-specific cache key (defaults to [`WeatherProvider::id`]).
+    fn cache_key(&self, _location: ForecastLocation) -> &'static str {
+        self.id()
+    }
+
     /// Human-readable provider name shown in the UI.
     fn display_name(&self) -> &'static str;
 
