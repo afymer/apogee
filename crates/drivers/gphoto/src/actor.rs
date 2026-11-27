@@ -687,6 +687,12 @@ impl CameraActor {
                 }
             };
 
+        Self::configure_camera_defaults(&driver).await;
+
+        Some(driver)
+    }
+
+    pub(crate) async fn configure_camera_defaults(driver: &Driver<Initialized>) {
         // Attempt to disable auto power-off if supported by camera model
         match tokio::time::timeout(
             Duration::from_secs(5),
@@ -720,7 +726,50 @@ impl CameraActor {
             Err(_) => warn!("Timed out reading camera autopoweroff config"),
         }
 
-        Some(driver)
+        // Ensure camera is configured to capture full-resolution RAW-only frames
+        for key in ["imageformat", "imagequality"] {
+            match tokio::time::timeout(
+                Duration::from_secs(5),
+                driver
+                    .camera()
+                    .config_key::<gphoto2::widget::RadioWidget>(key),
+            )
+            .await
+            {
+                Ok(Ok(widget)) => {
+                    let choices: Vec<String> = widget.choices_iter().collect();
+                    if let Some(choice) =
+                        select_raw_image_format_choice(choices.iter().map(String::as_str))
+                    {
+                        if widget.choice() == choice {
+                            info!("Camera {key} is already set to '{choice}'");
+                        } else if let Err(err) = widget.set_choice(choice) {
+                            warn!("Failed to select {key}='{choice}': {err}");
+                        } else {
+                            match tokio::time::timeout(
+                                Duration::from_secs(5),
+                                driver.camera().set_config(&widget),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {
+                                    info!("Camera {key} config updated to '{choice}'");
+                                }
+                                Ok(Err(err)) => {
+                                    warn!("Failed to apply {key}='{choice}' config: {err}");
+                                }
+                                Err(_) => warn!("Timed out applying {key}='{choice}' config"),
+                            }
+                        }
+                    } else {
+                        warn!("No RAW-only choice found for camera {key} (choices: {choices:?})");
+                    }
+                    break;
+                }
+                Ok(Err(err)) => debug!("Camera {key} config unavailable: {err}"),
+                Err(_) => warn!("Timed out reading camera {key} config"),
+            }
+        }
     }
 
     pub(crate) async fn query_capabilities(
@@ -939,6 +988,39 @@ fn select_closest_shutter_choice<'a>(
         .map(|(choice, _)| choice)
 }
 
+fn select_raw_image_format_choice<'a>(
+    choices: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let choices: Vec<&'a str> = choices.into_iter().collect();
+
+    // Tier 1: exact case-insensitive match on trimmed "raw"
+    if let Some(&exact) = choices
+        .iter()
+        .find(|&&c| c.trim().eq_ignore_ascii_case("raw"))
+    {
+        return Some(exact);
+    }
+
+    // Tier 2: fallback for cameras without a literal "RAW" choice (e.g. Nikon "NEF (Raw)")
+    const DISALLOWED: &[&str] = &[
+        "+", "jpeg", "jpg", "heif", "basic", "normal", "fine", "small", "medium", "mraw", "sraw",
+        "craw",
+    ];
+    const RAW_TOKENS: &[&str] = &[
+        "raw", "nef", "cr2", "cr3", "arw", "dng", "orf", "raf", "pef", "rw2",
+    ];
+
+    choices.into_iter().find(|&c| {
+        let lower = c.to_ascii_lowercase();
+        if DISALLOWED.iter().any(|pat| lower.contains(pat)) {
+            return false;
+        }
+        lower
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|word| RAW_TOKENS.contains(&word))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1009,5 +1091,34 @@ mod tests {
             plan_shutter(&combined, Duration::from_secs(60)),
             ShutterPlan::Bulb { choice: "Bulb" }
         );
+    }
+
+    #[test]
+    fn select_raw_image_format_choice_handles_canon_nikon_sony_and_rejects_combos() {
+        // Canon EOS 7D
+        let canon = [
+            "Large Fine JPEG",
+            "RAW + Large Fine JPEG",
+            "mRAW",
+            "sRAW",
+            "RAW",
+        ];
+        assert_eq!(select_raw_image_format_choice(canon), Some("RAW"));
+
+        // Nikon
+        let nikon = ["JPEG Basic", "JPEG Fine", "NEF+Fine", "NEF (Raw)"];
+        assert_eq!(select_raw_image_format_choice(nikon), Some("NEF (Raw)"));
+
+        // Sony
+        let sony = ["Fine", "RAW+JPEG", "RAW"];
+        assert_eq!(select_raw_image_format_choice(sony), Some("RAW"));
+
+        // JPEG-only
+        let jpeg_only = ["Large Fine JPEG", "Small Normal JPEG"];
+        assert_eq!(select_raw_image_format_choice(jpeg_only), None);
+
+        // Reduced-RAW-only / combo-only
+        let reduced_or_combo = ["mRAW", "sRAW", "RAW + Large Fine JPEG"];
+        assert_eq!(select_raw_image_format_choice(reduced_or_combo), None);
     }
 }

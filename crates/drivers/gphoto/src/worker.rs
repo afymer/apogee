@@ -150,15 +150,7 @@ pub async fn run_worker_stdio() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 match Driver::<Uninitialized>::default().initialize(&ctx).await {
                     Ok(d) => {
-                        // Disable auto power-off if supported.
-                        if let Ok(autopoweroff) = d
-                            .camera()
-                            .config_key::<gphoto2::widget::RadioWidget>("autopoweroff")
-                            .await
-                            && autopoweroff.set_choice("0").is_ok()
-                        {
-                            let _ = d.camera().set_config(&autopoweroff).await;
-                        }
+                        CameraActor::configure_camera_defaults(&d).await;
                         let capabilities = CameraActor::query_capabilities(&d).await;
                         let usb_port = d.camera().port_info().ok().map(|p| p.path().to_string());
                         driver = Some(d);
