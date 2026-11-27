@@ -161,6 +161,18 @@ impl PlanModel {
         self.catalog.plan.targets.iter().find(|t| t.id == id)
     }
 
+    pub fn selected_targets(&self) -> Vec<&PlannedTarget> {
+        self.catalog
+            .plan
+            .targets
+            .iter()
+            .filter(|t| {
+                self.selected_target_ids.contains(&t.id)
+                    || self.selected_target_id.as_deref() == Some(t.id.as_str())
+            })
+            .collect()
+    }
+
     pub fn select_target(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         let mut next_set = HashSet::new();
         if let Some(ref tid) = id {
