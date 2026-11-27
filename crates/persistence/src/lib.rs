@@ -26,12 +26,13 @@ pub use observer::{
 };
 pub use plan::{PLAN_SCHEMA_VERSION, PlannerCatalog};
 pub use settings::{
-    AppSettings, AtmosphereSettings, DEFAULT_ATMOSPHERE_STRENGTH, DEFAULT_DSO_OPACITY,
-    DEFAULT_GRID_OPACITY, DEFAULT_GROUND_OPACITY, DEFAULT_HIPS_SURVEY_OPACITY,
-    DEFAULT_HORIZON_OPACITY, DEFAULT_SOLAR_SYSTEM_OPACITY, DEFAULT_STARS_OPACITY,
-    DEFAULT_TRAJECTORIES_OPACITY, DebugSettings, DsoSettings, GridLayerSettings, GroundSettings,
-    HorizonLayerSettings, KeymapSettings, PlanetariumSettings, SETTINGS_SCHEMA_VERSION,
-    SolarSystemSettings, StarsSettings, SurveySettings, TrajectoriesSettings,
+    AppSettings, AtmosphereSettings, CloudsSettings, DEFAULT_ATMOSPHERE_STRENGTH,
+    DEFAULT_CLOUDS_OPACITY, DEFAULT_DSO_OPACITY, DEFAULT_GRID_OPACITY, DEFAULT_GROUND_OPACITY,
+    DEFAULT_HIPS_SURVEY_OPACITY, DEFAULT_HORIZON_OPACITY, DEFAULT_SOLAR_SYSTEM_OPACITY,
+    DEFAULT_STARS_OPACITY, DEFAULT_TRAJECTORIES_OPACITY, DebugSettings, DsoSettings,
+    GridLayerSettings, GroundSettings, HorizonLayerSettings, KeymapSettings, PlanetariumSettings,
+    SETTINGS_SCHEMA_VERSION, SolarSystemSettings, StarsSettings, SurveySettings,
+    TrajectoriesSettings,
 };
 pub use store::{DocumentStore, Persistable};
 pub use tz_offset::lookup_standard_utc_offset_minutes;
@@ -382,6 +383,7 @@ mod tests {
                     enabled: false,
                     strength: 0.45,
                 },
+                clouds: CloudsSettings::default(),
                 ground: GroundSettings {
                     enabled: false,
                     opacity: 0.65,

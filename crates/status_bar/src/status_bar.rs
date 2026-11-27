@@ -2,7 +2,7 @@ use client::GlobalDaemonState;
 use components::{LogicState, StatusIndicator};
 use gpui::{App, Context, Entity, Global, SharedString, div, px};
 use protocol::{ConnectionState, MountStatus};
-use settings::{GlobalSettings, ToggleFrameProfiler, ToggleLogs};
+use settings::{GlobalSettings, ToggleFrameProfiler, ToggleLogs, ToggleMeteo};
 use ui::{
     ButtonSize, Divider, FixedWidth, IconButton, IconName, IconSize, StyledTypography, Tooltip,
     prelude::*,
@@ -383,6 +383,17 @@ impl Render for StatusBar {
                                 .tooltip(Tooltip::text("Toggle Frame Time Monitor (F3)"))
                                 .on_click(|_event, window, cx| {
                                     window.dispatch_action(Box::new(ToggleFrameProfiler), cx);
+                                }),
+                        )
+                    })
+                    .when(self.show_planetarium_telemetry, |el| {
+                        el.child(
+                            Button::new("status_meteo_button", "Meteo")
+                                .label_size(LabelSize::Small)
+                                .style(ButtonStyle::Subtle)
+                                .tooltip(Tooltip::text("Toggle Meteo Forecast (Ctrl+M)"))
+                                .on_click(|_event, window, cx| {
+                                    window.dispatch_action(Box::new(ToggleMeteo), cx);
                                 }),
                         )
                     })

@@ -2,6 +2,7 @@
 
 pub mod atmosphere;
 pub mod camera;
+pub mod clouds;
 pub mod dso;
 pub mod grids;
 pub mod ground;
@@ -64,7 +65,8 @@ use celestial::HorizonProfile;
 pub use material::{CelestialLineMaterial, CelestialLineUniforms, init_celestial_materials};
 
 pub use crate::viewport::{
-    MountCameraOverride, ObserverClockSpec, ObserverUpdate, TrajectoryRenderData, ViewportCommand,
+    CloudFieldSnapshot, MountCameraOverride, ObserverClockSpec, ObserverUpdate,
+    TrajectoryRenderData, ViewportCommand,
 };
 
 /// Callback executed inside the same `wgpu::CommandEncoder` right after Bevy renders the sky.
@@ -446,6 +448,19 @@ impl BevyBridge {
             1.0
         };
         self.send_command(ViewportCommand::SetAtmosphereStrength(clamped));
+    }
+
+    pub fn set_clouds_opacity(&self, opacity: f32) {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.85
+        };
+        self.send_command(ViewportCommand::SetCloudsOpacity(clamped));
+    }
+
+    pub fn set_cloud_field(&self, field: Option<CloudFieldSnapshot>) {
+        self.send_command(ViewportCommand::SetCloudField(field.map(Box::new)));
     }
 
     pub fn set_ground_opacity(&self, opacity: f32) {
@@ -1227,6 +1242,28 @@ fn process_viewport_commands(
                     *frames_remaining = 3;
                 }
             }
+            ViewportCommand::SetCloudsOpacity(opacity) => {
+                if let Some(mut settings) = app
+                    .world_mut()
+                    .get_resource_mut::<clouds::CloudsRenderSettings>()
+                {
+                    settings.opacity = if opacity.is_finite() {
+                        opacity.clamp(0.0, 1.0)
+                    } else {
+                        0.85
+                    };
+                    *frames_remaining = 3;
+                }
+            }
+            ViewportCommand::SetCloudField(field) => {
+                if let Some(mut settings) = app
+                    .world_mut()
+                    .get_resource_mut::<clouds::CloudsRenderSettings>()
+                {
+                    settings.field = field.map(|b| *b);
+                    *frames_remaining = 3;
+                }
+            }
             ViewportCommand::SetGroundOpacity(opacity) => {
                 if let Some(mut settings) =
                     app.world_mut().get_resource_mut::<ground::GroundSettings>()
@@ -1905,11 +1942,17 @@ impl PlanetariumRenderer {
                             &moon_textures,
                         ),
                     ));
+                    world.insert_resource(clouds::CloudsRenderSettings::default());
                     world.spawn(sky::CelestialSkyMaterial::from_camera(
                         &initial_camera,
                         initial_proj,
                         1.0,
                         1.0,
+                    ));
+                    world.spawn(clouds::CelestialCloudsMaterial::from_camera_and_settings(
+                        &initial_camera,
+                        initial_proj,
+                        &clouds::CloudsRenderSettings::default(),
                     ));
                     world.spawn(
                         landscape::CelestialLandscapeMaterial::from_camera_and_settings(
@@ -1956,6 +1999,7 @@ impl PlanetariumRenderer {
                         mark_after_camera,
                         dso::dso_system,
                         sky::sky_system,
+                        clouds::clouds_system,
                         solar_system::poll_solar_system_textures_system,
                         solar_system::solar_system_system,
                         landscape::landscape_system,

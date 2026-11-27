@@ -33,6 +33,8 @@ actions!(
         OpenSkySearch,
         /// Toggles the Object Details side panel.
         ToggleObjectDetails,
+        /// Toggles the Meteo Forecast side panel.
+        ToggleMeteo,
         /// Toggles the Logs bottom panel.
         ToggleLogs,
         /// Toggles the GPUI and Bevy frame time monitor overlay.
@@ -106,6 +108,14 @@ pub fn shortcut_specs() -> Vec<ShortcutSpec> {
             description: "Show or hide the Object Details side panel.",
             default_binding: Some("secondary-b"),
             make_binding: |binding| KeyBinding::new(binding, ToggleObjectDetails, None),
+        },
+        ShortcutSpec {
+            id: "apogee::ToggleMeteo",
+            title: "Toggle Meteo Forecast",
+            category: "Planetarium",
+            description: "Show or hide the Meteo Forecast side panel.",
+            default_binding: Some("secondary-m"),
+            make_binding: |binding| KeyBinding::new(binding, ToggleMeteo, None),
         },
         ShortcutSpec {
             id: "apogee::ToggleLogs",

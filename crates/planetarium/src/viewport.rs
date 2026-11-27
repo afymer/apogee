@@ -36,6 +36,20 @@ pub struct MountCameraOverride {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct CloudFieldSnapshot {
+    /// Row-major 5×5 spatial cloud grid (`row = 0..5` S→N, `col = 0..5` W→E): `[low, mid, high, total]`.
+    pub cells: [[f32; 4]; 25],
+    /// Half-extent of the 5×5 grid in kilometers.
+    pub half_extent_km: f32,
+    /// Eastward cloud drift velocity in km/h.
+    pub wind_u_kmh: f32,
+    /// Northward cloud drift velocity in km/h.
+    pub wind_v_kmh: f32,
+    /// Fractional hours elapsed within the current hour for smooth wind drift.
+    pub phase_hours: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum ViewportCommand {
     Resize(u32, u32),
     Pan {
@@ -62,6 +76,8 @@ pub enum ViewportCommand {
     SetEquatorialGridOpacity(f32),
     SetObserver(ObserverUpdate),
     SetAtmosphereStrength(f32),
+    SetCloudsOpacity(f32),
+    SetCloudField(Option<Box<CloudFieldSnapshot>>),
     SetGroundOpacity(f32),
     SetHorizon(Option<HorizonLayerData>),
     SetHorizonOpacity(f32),

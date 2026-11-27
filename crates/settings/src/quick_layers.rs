@@ -13,6 +13,10 @@ pub const ICON_LAYER_ATMOSPHERE: &[u8] = br##"<svg width="24" height="24" viewBo
   <path d="M6.5 19.5H17.5" stroke="black" stroke-width="1.35" stroke-linecap="round"/>
 </svg>"##;
 
+pub const ICON_LAYER_CLOUDS: &[u8] = br##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M6.8 18.2H17.4C19.6 18.2 21.2 16.6 21.2 14.5C21.2 12.6 19.8 11.1 17.9 10.9C17.4 7.8 14.8 5.6 11.7 5.6C8.4 5.6 5.8 8.1 5.5 11.3C3.8 11.8 2.8 13.2 2.8 14.9C2.8 16.8 4.4 18.2 6.8 18.2Z" stroke="black" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>"##;
+
 pub const ICON_LAYER_GROUND: &[u8] = br##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
   <path d="M2.5 10.5H21.5" stroke="black" stroke-width="1.6" stroke-linecap="round"/>
   <path d="M4 10.5A8 8 0 0 0 20 10.5" stroke="black" stroke-width="1.5" stroke-linecap="round"/>
@@ -107,6 +111,7 @@ impl LayerPillStyle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickLayer {
     Atmosphere,
+    Clouds,
     Ground,
     Horizon,
     HipsSurvey,
@@ -120,8 +125,9 @@ pub enum QuickLayer {
 }
 
 impl QuickLayer {
-    pub const SKY_LAYERS: [Self; 7] = [
+    pub const SKY_LAYERS: [Self; 8] = [
         Self::Atmosphere,
+        Self::Clouds,
         Self::Ground,
         Self::Horizon,
         Self::HipsSurvey,
@@ -136,6 +142,7 @@ impl QuickLayer {
     pub fn key(self) -> &'static str {
         match self {
             Self::Atmosphere => "atmosphere",
+            Self::Clouds => "clouds",
             Self::Ground => "ground",
             Self::Horizon => "horizon",
             Self::HipsSurvey => "hips",
@@ -152,6 +159,7 @@ impl QuickLayer {
     pub fn title(self) -> &'static str {
         match self {
             Self::Atmosphere => "Sky Atmosphere",
+            Self::Clouds => "Cloud Cover",
             Self::Ground => "Ground Floor",
             Self::Horizon => "Custom Horizon",
             Self::HipsSurvey => "HiPS Survey",
@@ -168,6 +176,7 @@ impl QuickLayer {
     pub fn icon(self) -> &'static [u8] {
         match self {
             Self::Atmosphere => ICON_LAYER_ATMOSPHERE,
+            Self::Clouds => ICON_LAYER_CLOUDS,
             Self::Ground => ICON_LAYER_GROUND,
             Self::Horizon => ICON_LAYER_HORIZON,
             Self::HipsSurvey => ICON_LAYER_HIPS,
@@ -189,6 +198,7 @@ impl QuickLayer {
             Self::Trajectories => rgb(0x5fd4c8).into(),
             Self::SolarSystem => rgb(0xf7c957).into(),
             Self::SkyLimits => rgb(0xf59447).into(),
+            Self::Clouds => rgb(0x9bc4e8).into(),
             Self::Atmosphere | Self::Ground | Self::Horizon | Self::HipsSurvey | Self::Stars => {
                 default
             }
@@ -198,6 +208,7 @@ impl QuickLayer {
     pub fn is_enabled(self, model: &SettingsModel) -> bool {
         match self {
             Self::Atmosphere => model.atmosphere_enabled(),
+            Self::Clouds => model.clouds_enabled(),
             Self::Ground => model.ground_enabled(),
             Self::Horizon => model.horizon_enabled(),
             Self::HipsSurvey => model.hips_survey_enabled(),
@@ -214,6 +225,7 @@ impl QuickLayer {
     pub fn stored_opacity(self, model: &SettingsModel) -> f32 {
         match self {
             Self::Atmosphere => model.atmosphere_strength(),
+            Self::Clouds => model.clouds_opacity(),
             Self::Ground => model.ground_opacity(),
             Self::Horizon => model.horizon_opacity(),
             Self::HipsSurvey => model.hips_survey_opacity(),
@@ -239,6 +251,7 @@ impl QuickLayer {
     ) {
         match self {
             Self::Atmosphere => model.set_atmosphere_enabled(enabled, cx),
+            Self::Clouds => model.set_clouds_enabled(enabled, cx),
             Self::Ground => model.set_ground_enabled(enabled, cx),
             Self::Horizon => model.set_horizon_enabled(enabled, cx),
             Self::HipsSurvey => model.set_hips_survey_enabled(enabled, cx),
@@ -274,6 +287,7 @@ impl QuickLayer {
         }
         match self {
             Self::Atmosphere => model.preview_atmosphere_strength(value, cx),
+            Self::Clouds => model.preview_clouds_opacity(value, cx),
             Self::Ground => model.preview_ground_opacity(value, cx),
             Self::Horizon => model.preview_horizon_opacity(value, cx),
             Self::HipsSurvey => model.preview_hips_survey_opacity(value, cx),
@@ -307,6 +321,7 @@ impl QuickLayer {
     ) {
         match self {
             Self::Atmosphere => model.commit_atmosphere_strength(value, cx),
+            Self::Clouds => model.commit_clouds_opacity(value, cx),
             Self::Ground => model.commit_ground_opacity(value, cx),
             Self::Horizon => model.commit_horizon_opacity(value, cx),
             Self::HipsSurvey => model.commit_hips_survey_opacity(value, cx),

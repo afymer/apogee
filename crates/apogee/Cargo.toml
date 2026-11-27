@@ -18,6 +18,7 @@ horizon.workspace = true
 observer.workspace = true
 settings.workspace = true
 planner.workspace = true
+meteo.workspace = true
 workspace.workspace = true
 components.workspace = true
 title_bar.workspace = true

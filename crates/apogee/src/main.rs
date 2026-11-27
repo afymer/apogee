@@ -2,6 +2,7 @@ mod bevy_viewport;
 mod connect_panel;
 mod frame_profiler;
 mod logs_panel;
+mod meteo_panel;
 mod sky_search;
 mod star_details;
 mod theme_loader;
@@ -95,6 +96,10 @@ fn main() {
         {
             let _span = ::tracing::info_span!("star_details_init").entered();
             star_details::init(cx);
+        }
+        {
+            let _span = ::tracing::info_span!("meteo_panel_init").entered();
+            meteo_panel::init(cx);
         }
         {
             let _span = ::tracing::info_span!("sky_search_init").entered();

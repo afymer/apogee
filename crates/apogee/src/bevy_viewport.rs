@@ -435,6 +435,7 @@ pub struct PlanetariumPanel {
     last_synced_observer: Option<(GeodeticPosition, ObserverClockSpec)>,
     last_synced_hips_grid: Option<bool>,
     last_synced_atmosphere_strength: Option<f32>,
+    last_synced_clouds_opacity: Option<f32>,
     last_synced_ground_opacity: Option<f32>,
     last_synced_hips_survey_enabled: Option<bool>,
     last_synced_hips_survey_opacity: Option<f32>,
@@ -590,6 +591,7 @@ impl PlanetariumPanel {
                 let model = entity.read(cx);
                 let show_grid = model.show_hips_grid();
                 let atmo = model.effective_atmosphere_strength();
+                let clouds = model.effective_clouds_opacity();
                 let ground = model.effective_ground_opacity();
                 let horizon_opacity = model.effective_horizon_opacity();
                 let horizon_show_line = model.horizon_show_line();
@@ -604,6 +606,7 @@ impl PlanetariumPanel {
                 let trajectories = model.effective_trajectories_opacity();
                 bridge.set_hips_grid_visible(show_grid);
                 bridge.set_atmosphere_strength(atmo);
+                bridge.set_clouds_opacity(clouds);
                 bridge.set_ground_opacity(ground);
                 bridge.set_horizon_opacity(horizon_opacity);
                 bridge.set_horizon_line_visible(horizon_show_line);
@@ -667,6 +670,47 @@ impl PlanetariumPanel {
             )
             .detach();
 
+            if let Some(meteo) = cx
+                .try_global::<crate::meteo_panel::GlobalMeteo>()
+                .map(|g| g.0.clone())
+            {
+                let bridge_for_meteo = bridge.clone();
+                let sync_clouds = move |cx: &App| {
+                    let unix = cx
+                        .try_global::<GlobalObserver>()
+                        .map(|g| g.0.read(cx).clock().unix_seconds_or_now())
+                        .unwrap_or(0.0);
+                    let field = meteo.read(cx).cloud_field_for_unix(unix);
+                    bridge_for_meteo.set_cloud_field(field);
+                };
+                sync_clouds(cx);
+                let meteo_for_obs = cx
+                    .try_global::<crate::meteo_panel::GlobalMeteo>()
+                    .map(|g| g.0.clone());
+                if let Some(m) = meteo_for_obs {
+                    let bridge_m = bridge.clone();
+                    cx.observe(&m, move |_this, model, cx| {
+                        let unix = cx
+                            .try_global::<GlobalObserver>()
+                            .map(|g| g.0.read(cx).clock().unix_seconds_or_now())
+                            .unwrap_or(0.0);
+                        bridge_m.set_cloud_field(model.read(cx).cloud_field_for_unix(unix));
+                    })
+                    .detach();
+                }
+                if let Some(obs) = cx.try_global::<GlobalObserver>().map(|g| g.0.clone()) {
+                    let bridge_o = bridge.clone();
+                    cx.observe(&obs, move |_this, obs_model, cx| {
+                        let unix = obs_model.read(cx).clock().unix_seconds_or_now();
+                        let field = cx
+                            .try_global::<crate::meteo_panel::GlobalMeteo>()
+                            .and_then(|g| g.0.read(cx).cloud_field_for_unix(unix));
+                        bridge_o.set_cloud_field(field);
+                    })
+                    .detach();
+                }
+            }
+
             if let Some(entity) = settings_entity {
                 cx.observe(&entity, |this: &mut Self, model, cx| {
                     let model_ref = model.read(cx);
@@ -682,6 +726,14 @@ impl PlanetariumPanel {
                     {
                         this.last_synced_atmosphere_strength = Some(next_atmo);
                         this.bridge.set_atmosphere_strength(next_atmo);
+                    }
+                    let next_clouds = model_ref.effective_clouds_opacity();
+                    if this
+                        .last_synced_clouds_opacity
+                        .map_or(true, |prev| (prev - next_clouds).abs() > 1e-5)
+                    {
+                        this.last_synced_clouds_opacity = Some(next_clouds);
+                        this.bridge.set_clouds_opacity(next_clouds);
                     }
                     let next_ground = model_ref.effective_ground_opacity();
                     if this
@@ -894,6 +946,7 @@ impl PlanetariumPanel {
                 last_synced_observer: initial_observer,
                 last_synced_hips_grid: initial_hips_grid,
                 last_synced_atmosphere_strength: initial_atmosphere_strength,
+                last_synced_clouds_opacity: None,
                 last_synced_ground_opacity: initial_ground_opacity,
                 last_synced_hips_survey_enabled: initial_hips_survey_enabled,
                 last_synced_hips_survey_opacity: initial_hips_survey_opacity,

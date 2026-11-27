@@ -10,6 +10,9 @@ pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 /// Default normalized strength for the day/twilight sky atmosphere shader.
 pub const DEFAULT_ATMOSPHERE_STRENGTH: f32 = 1.0;
 
+/// Default normalized opacity for the planetarium cloud cover dome.
+pub const DEFAULT_CLOUDS_OPACITY: f32 = 0.85;
+
 /// Default normalized opacity for the below-horizon ground hemisphere mask.
 pub const DEFAULT_GROUND_OPACITY: f32 = 1.0;
 
@@ -44,6 +47,10 @@ fn default_true() -> bool {
 
 fn default_atmosphere_strength() -> f32 {
     DEFAULT_ATMOSPHERE_STRENGTH
+}
+
+fn default_clouds_opacity() -> f32 {
+    DEFAULT_CLOUDS_OPACITY
 }
 
 fn default_ground_opacity() -> f32 {
@@ -125,6 +132,38 @@ impl AtmosphereSettings {
     /// Returns the effective strength in `[0.0, 1.0]`, or `0.0` when disabled.
     pub fn effective_strength(&self) -> f32 {
         effective_unit_interval(self.enabled, self.strength, DEFAULT_ATMOSPHERE_STRENGTH)
+    }
+}
+
+/// Planetarium cloud cover dome settings.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CloudsSettings {
+    /// Whether the planetarium cloud cover dome is enabled.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Normalized cloud dome opacity in `[0.0, 1.0]`.
+    #[serde(default = "default_clouds_opacity")]
+    pub opacity: f32,
+}
+
+impl Default for CloudsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            opacity: DEFAULT_CLOUDS_OPACITY,
+        }
+    }
+}
+
+impl CloudsSettings {
+    /// Clamps finite opacity into `[0.0, 1.0]` and resets non-finite values to the default.
+    pub fn sanitize(&mut self) {
+        sanitize_unit_interval(&mut self.opacity, DEFAULT_CLOUDS_OPACITY);
+    }
+
+    /// Returns the effective opacity in `[0.0, 1.0]`, or `0.0` when disabled.
+    pub fn effective_opacity(&self) -> f32 {
+        effective_unit_interval(self.enabled, self.opacity, DEFAULT_CLOUDS_OPACITY)
     }
 }
 
@@ -402,6 +441,9 @@ pub struct PlanetariumSettings {
     /// Day and twilight sky atmosphere scattering settings.
     #[serde(default)]
     pub atmosphere: AtmosphereSettings,
+    /// Cloud cover dome settings.
+    #[serde(default)]
+    pub clouds: CloudsSettings,
     /// Below-horizon ground semi-sphere mask settings.
     #[serde(default)]
     pub ground: GroundSettings,
@@ -488,6 +530,7 @@ impl Persistable for AppSettings {
     fn normalize_after_load(&mut self) {
         self.schema_version = SETTINGS_SCHEMA_VERSION;
         self.planetarium.atmosphere.sanitize();
+        self.planetarium.clouds.sanitize();
         self.planetarium.ground.sanitize();
         self.planetarium.horizon.sanitize();
         self.planetarium.hips_survey.sanitize();

@@ -24,6 +24,7 @@ members = [
     "crates/settings",
     "crates/horizon",
     "crates/planner",
+    "crates/meteo",
 ]
 default-members = ["crates/apogee"]
 # exclude = ["vendor/zed"]
@@ -92,6 +93,7 @@ observer.path = "crates/observer"
 settings.path = "crates/settings"
 horizon.path = "crates/horizon"
 planner.path = "crates/planner"
+meteo.path = "crates/meteo"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

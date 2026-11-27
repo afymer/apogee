@@ -38,6 +38,10 @@ use tracing::error;
 
 use crate::{
     camera::ProjectionParams,
+    clouds::{
+        CelestialCloudsDraw, CelestialCloudsMaterial, CelestialCloudsPipeline,
+        CelestialCloudsUniforms, CloudsPipelineKey,
+    },
     dso::{CelestialDsoDraw, CelestialDsoMaterial, CelestialDsoPipeline, CelestialDsoUniforms},
     landscape::{
         CelestialLandscapeDraw, CelestialLandscapeMaterial, CelestialLandscapePipeline,
@@ -281,6 +285,7 @@ struct CelestialPipelines<'w> {
     dso: Res<'w, CelestialDsoPipeline>,
     solar_system: Res<'w, CelestialSolarSystemPipeline>,
     sky: Res<'w, CelestialSkyPipeline>,
+    clouds: Res<'w, CelestialCloudsPipeline>,
     landscape: Res<'w, CelestialLandscapePipeline>,
 }
 
@@ -292,6 +297,7 @@ struct SpecializedCelestialPipelines<'w> {
     dso: ResMut<'w, SpecializedMeshPipelines<CelestialDsoPipeline>>,
     solar_system: ResMut<'w, SpecializedMeshPipelines<CelestialSolarSystemPipeline>>,
     sky: ResMut<'w, SpecializedRenderPipelines<CelestialSkyPipeline>>,
+    clouds: ResMut<'w, SpecializedRenderPipelines<CelestialCloudsPipeline>>,
     landscape: ResMut<'w, SpecializedRenderPipelines<CelestialLandscapePipeline>>,
 }
 
@@ -303,6 +309,7 @@ struct CelestialUniforms<'w> {
     dso: Res<'w, ComponentUniforms<CelestialDsoUniforms>>,
     solar_system: Res<'w, ComponentUniforms<CelestialSolarSystemUniforms>>,
     sky: Res<'w, ComponentUniforms<CelestialSkyUniforms>>,
+    clouds: Res<'w, ComponentUniforms<CelestialCloudsUniforms>>,
     landscape: Res<'w, ComponentUniforms<CelestialLandscapeUniforms>>,
 }
 
@@ -362,6 +369,15 @@ struct CelestialDrawQueries<'w, 's> {
         ),
         With<CelestialSkyDraw>,
     >,
+    clouds: Query<
+        'w,
+        's,
+        (
+            &'static DynamicUniformIndex<CelestialCloudsUniforms>,
+            &'static CelestialPipelineId,
+        ),
+        With<CelestialCloudsDraw>,
+    >,
     landscapes: Query<
         'w,
         's,
@@ -381,6 +397,7 @@ pub fn init_celestial_materials(app: &mut App) {
     embedded_asset!(app, "shaders/celestial_dso.wgsl");
     embedded_asset!(app, "shaders/celestial_solar_system.wgsl");
     embedded_asset!(app, "shaders/celestial_sky.wgsl");
+    embedded_asset!(app, "shaders/celestial_clouds.wgsl");
     embedded_asset!(app, "shaders/celestial_landscape.wgsl");
 
     app.add_plugins((
@@ -399,6 +416,10 @@ pub fn init_celestial_materials(app: &mut App) {
         ExtractComponentPlugin::<CelestialLandscapeMaterial>::default(),
         UniformComponentPlugin::<CelestialLandscapeUniforms>::default(),
     ));
+    app.add_plugins((
+        ExtractComponentPlugin::<CelestialCloudsMaterial>::default(),
+        UniformComponentPlugin::<CelestialCloudsUniforms>::default(),
+    ));
 
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
@@ -410,6 +431,7 @@ pub fn init_celestial_materials(app: &mut App) {
         .init_resource::<SpecializedMeshPipelines<CelestialDsoPipeline>>()
         .init_resource::<SpecializedMeshPipelines<CelestialSolarSystemPipeline>>()
         .init_resource::<SpecializedRenderPipelines<CelestialSkyPipeline>>()
+        .init_resource::<SpecializedRenderPipelines<CelestialCloudsPipeline>>()
         .init_resource::<SpecializedRenderPipelines<CelestialLandscapePipeline>>()
         .init_resource::<CelestialTileBindGroupCache>()
         .add_systems(RenderStartup, init_celestial_pipelines)
@@ -466,6 +488,9 @@ fn init_celestial_pipelines(mut commands: Commands, asset_server: Res<AssetServe
     commands.insert_resource(CelestialSkyPipeline::new(
         asset_server.load("embedded://planetarium/shaders/celestial_sky.wgsl"),
     ));
+    commands.insert_resource(CelestialCloudsPipeline::new(
+        asset_server.load("embedded://planetarium/shaders/celestial_clouds.wgsl"),
+    ));
     commands.insert_resource(CelestialLandscapePipeline::new(
         asset_server.load("embedded://planetarium/shaders/celestial_landscape.wgsl"),
     ));
@@ -509,6 +534,7 @@ fn queue_celestial_pipelines(
     dsos: Query<(Entity, &CelestialDsoDraw)>,
     solar_system: Query<(Entity, &CelestialSolarSystemDraw)>,
     skies: Query<(Entity, &CelestialSkyDraw)>,
+    clouds: Query<(Entity, &CelestialCloudsDraw)>,
     landscapes: Query<(Entity, &CelestialLandscapeDraw)>,
 ) {
     for (target, msaa) in &views {
@@ -582,6 +608,17 @@ fn queue_celestial_pipelines(
                 &cache,
                 &pipelines.sky,
                 SkyPipelineKey {
+                    format: target.main_texture_format(),
+                    samples: msaa.samples(),
+                },
+            );
+            commands.entity(entity).insert(CelestialPipelineId(id));
+        }
+        for (entity, _draw) in &clouds {
+            let id = specialized.clouds.specialize(
+                &cache,
+                &pipelines.clouds,
+                CloudsPipelineKey {
                     format: target.main_texture_format(),
                     samples: msaa.samples(),
                 },
@@ -838,6 +875,29 @@ fn draw_celestial(
                 geometry,
                 instances: 0..(2 + POINT_BODY_COUNT as u32),
             });
+        }
+    }
+
+    if !queries.clouds.is_empty() {
+        if let Some(binding) = uniforms.clouds.binding() {
+            let bind_group = ctx.render_device().create_bind_group(
+                "celestial_clouds_bind_group",
+                &pipeline_cache.get_bind_group_layout(&pipelines.clouds.layout),
+                &BindGroupEntries::sequential((binding,)),
+            );
+            for (uniform_index, pipeline_id) in &queries.clouds {
+                let Some(pipeline) = pipeline_cache.get_render_pipeline(pipeline_id.0) else {
+                    continue;
+                };
+                items.push(DrawItem {
+                    pipeline,
+                    bind_group: bind_group.clone(),
+                    uniform_offset: uniform_index.index(),
+                    vertex_buffer: None,
+                    geometry: Geometry::Plain { vertex_count: 3 },
+                    instances: 0..1,
+                });
+            }
         }
     }
 

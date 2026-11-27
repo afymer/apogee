@@ -1,11 +1,11 @@
 use gpui::{App, AppContext, Context, Entity, Global};
 use persistence::{
-    AppSettings, AtmosphereSettings, DEFAULT_ATMOSPHERE_STRENGTH, DEFAULT_DSO_OPACITY,
-    DEFAULT_GRID_OPACITY, DEFAULT_GROUND_OPACITY, DEFAULT_HIPS_SURVEY_OPACITY,
-    DEFAULT_HORIZON_OPACITY, DEFAULT_SOLAR_SYSTEM_OPACITY, DEFAULT_STARS_OPACITY,
-    DEFAULT_TRAJECTORIES_OPACITY, DebugSettings, DocumentStore, DsoSettings, GridLayerSettings,
-    GroundSettings, HorizonLayerSettings, KeymapSettings, PlanetariumSettings, SolarSystemSettings,
-    StarsSettings, SurveySettings, TrajectoriesSettings,
+    AppSettings, AtmosphereSettings, CloudsSettings, DEFAULT_ATMOSPHERE_STRENGTH,
+    DEFAULT_CLOUDS_OPACITY, DEFAULT_DSO_OPACITY, DEFAULT_GRID_OPACITY, DEFAULT_GROUND_OPACITY,
+    DEFAULT_HIPS_SURVEY_OPACITY, DEFAULT_HORIZON_OPACITY, DEFAULT_SOLAR_SYSTEM_OPACITY,
+    DEFAULT_STARS_OPACITY, DEFAULT_TRAJECTORIES_OPACITY, DebugSettings, DocumentStore, DsoSettings,
+    GridLayerSettings, GroundSettings, HorizonLayerSettings, KeymapSettings, PlanetariumSettings,
+    SolarSystemSettings, StarsSettings, SurveySettings, TrajectoriesSettings,
 };
 
 /// Global GPUI entity wrapper for [`SettingsModel`].
@@ -91,6 +91,48 @@ impl SettingsModel {
     pub fn commit_atmosphere_strength(&mut self, strength: f32, cx: &mut Context<Self>) {
         let clamped = sanitize_unit(strength, DEFAULT_ATMOSPHERE_STRENGTH);
         self.settings.planetarium.atmosphere.strength = clamped;
+        self.persist();
+        cx.notify();
+    }
+
+    /// Returns the cloud cover dome settings.
+    pub fn clouds(&self) -> CloudsSettings {
+        self.settings.planetarium.clouds
+    }
+
+    /// Returns whether the planetarium cloud cover dome is enabled.
+    pub fn clouds_enabled(&self) -> bool {
+        self.settings.planetarium.clouds.enabled
+    }
+
+    /// Returns the configured cloud cover dome opacity in `[0.0, 1.0]`.
+    pub fn clouds_opacity(&self) -> f32 {
+        self.settings.planetarium.clouds.opacity
+    }
+
+    /// Returns the effective cloud cover dome opacity (`0.0` when disabled).
+    pub fn effective_clouds_opacity(&self) -> f32 {
+        self.settings.planetarium.clouds.effective_opacity()
+    }
+
+    /// Sets whether the planetarium cloud cover dome is enabled and persists the change.
+    pub fn set_clouds_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.update(|settings| settings.planetarium.clouds.enabled = enabled, cx);
+    }
+
+    /// Updates cloud cover dome opacity in memory during interactive slider dragging without persisting.
+    pub fn preview_clouds_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        let clamped = sanitize_unit(opacity, DEFAULT_CLOUDS_OPACITY);
+        if (self.settings.planetarium.clouds.opacity - clamped).abs() > 1e-6 {
+            self.settings.planetarium.clouds.opacity = clamped;
+            cx.notify();
+        }
+    }
+
+    /// Sets cloud cover dome opacity, persists immediately to disk, and notifies observers.
+    pub fn commit_clouds_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        let clamped = sanitize_unit(opacity, DEFAULT_CLOUDS_OPACITY);
+        self.settings.planetarium.clouds.opacity = clamped;
         self.persist();
         cx.notify();
     }
