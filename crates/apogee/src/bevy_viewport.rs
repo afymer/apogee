@@ -33,9 +33,9 @@ use planetarium::{
 };
 use planner::GlobalNightPlan;
 use settings::{
-    GlobalSettings, LayerPillStyle, QuickLayer, SnapToDawn, SnapToDusk, TimeStepBackward,
-    TimeStepBackwardCoarse, TimeStepBackwardFine, TimeStepForward, TimeStepForwardCoarse,
-    TimeStepForwardFine, ToggleViewMode,
+    GlobalSettings, LayerPillStyle, OverlayColors, QuickLayer, SnapToDawn, SnapToDusk,
+    TimeStepBackward, TimeStepBackwardCoarse, TimeStepBackwardFine, TimeStepForward,
+    TimeStepForwardCoarse, TimeStepForwardFine, ToggleViewMode,
 };
 use status_bar::{
     CursorSkyCoords, GlobalPlanetariumStatus, PlanetariumTelemetry, TelemetryCoordMode,
@@ -2076,6 +2076,15 @@ impl Render for PlanetariumPanel {
             cx,
         );
 
+        let overlay_colors = OverlayColors::current(cx);
+        let active_resolved_train = cx
+            .try_global::<GlobalObserver>()
+            .and_then(|g| g.0.read(cx).active_optical_train_id().map(str::to_string))
+            .and_then(|train_id| {
+                cx.try_global::<GlobalOptics>()
+                    .and_then(|g| g.0.read(cx).resolve_train(&train_id))
+            });
+
         let optics_opacity = cx
             .try_global::<GlobalSettings>()
             .map_or(0.85, |g| g.0.read(cx).effective_optics_overlay_opacity());
@@ -2083,18 +2092,14 @@ impl Render for PlanetariumPanel {
             && let Some((bw, bh)) = proj_size
             && bw > 20.0
             && bh > 20.0
-            && let Some(train_id) = cx
-                .try_global::<GlobalObserver>()
-                .and_then(|g| g.0.read(cx).active_optical_train_id().map(str::to_string))
-            && let Some(resolved) = cx
-                .try_global::<GlobalOptics>()
-                .and_then(|g| g.0.read(cx).resolve_train(&train_id))
+            && let Some(resolved) = active_resolved_train.as_ref()
         {
             Some(self.render_optical_train_overlay(
-                &resolved,
+                resolved,
                 &self.latest_view_info,
                 (bw, bh),
                 optics_opacity,
+                overlay_colors.optical_train,
                 cx,
             ))
         } else {
@@ -2529,14 +2534,14 @@ impl Render for PlanetariumPanel {
             .when_some(
                 mount_overlay,
                 |el, (ra_deg, dec_deg, is_live, is_slewing, is_parked, sx, sy, on_screen, bw, bh)| {
-                    let accent: Hsla = if !is_live {
-                        rgb(0xa3aab8).into()
+                    let accent = if !is_live {
+                        overlay_colors.mount_offline
                     } else if is_slewing {
-                        rgb(0xf7b955).into()
+                        overlay_colors.mount_slewing
                     } else if is_parked {
-                        rgb(0x8899b0).into()
+                        overlay_colors.mount_parked
                     } else {
-                        rgb(0x3dd9c7).into()
+                        overlay_colors.mount_live
                     };
                     let badge_text = if !is_live {
                         "Mount (last)"
@@ -2548,81 +2553,196 @@ impl Render for PlanetariumPanel {
                         "NEQ6"
                     };
                     let (ra_fmt, dec_fmt) = status_bar::format_radec(ra_deg, dec_deg);
-                    let tip = format!("{badge_text} ({ra_fmt}, {dec_fmt}), click to center");
+                    let tip = match active_resolved_train.as_ref() {
+                        Some(tr) => format!(
+                            "{badge_text} · {} ({ra_fmt}, {dec_fmt}), click to center",
+                            tr.train_name
+                        ),
+                        None => format!("{badge_text} ({ra_fmt}, {dec_fmt}), click to center"),
+                    };
 
                     if on_screen {
-                        let ring_d = 26.0_f32;
-                        let tick_len = 7.0_f32;
-                        let tick_gap = 5.0_f32;
                         let opacity = if is_live { 0.95 } else { 0.62 };
-                        let half_box = (ring_d * 0.5).max(tick_gap + tick_len);
-                        let box_d = half_box * 2.0;
+                        if let Some(resolved) = active_resolved_train.as_ref() {
+                            let v_icrs = canonical_spherical_to_cartesian(
+                                Angle::from_degrees(ra_deg),
+                                Angle::from_degrees(dec_deg),
+                            )
+                            .normalize_or_zero();
+                            let fwd_cam =
+                                (self.latest_view_info.camera_to_icrs.transpose() * v_icrs)
+                                    .normalize_or_zero();
+                            let (fwd_cam, right_cam, up_cam) = sky_aligned_frame_cam(
+                                &self.latest_view_info,
+                                fwd_cam,
+                                resolved.mount_type,
+                            );
+                            let hit_d = 24.0_f32;
 
-                        el.child(
-                            div()
-                                .id("planetarium_mount_reticle")
-                                .absolute()
-                                .left(px(sx as f32 - half_box))
-                                .top(px(sy as f32 - half_box))
-                                .w(px(box_d))
-                                .h(px(box_d))
-                                .cursor_pointer()
-                                .tooltip(Tooltip::text(tip))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(cx.listener(move |this, _event, _window, cx| {
-                                    this.follow_mount(ra_deg, dec_deg, cx);
-                                }))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(half_box - ring_d * 0.5))
-                                        .top(px(half_box - ring_d * 0.5))
-                                        .w(px(ring_d))
-                                        .h(px(ring_d))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(accent.opacity(opacity)),
-                                )
-                                // 4 crisp crosshair ticks
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(half_box - 0.5))
-                                        .top(px(half_box - tick_gap - tick_len))
-                                        .w(px(1.5))
-                                        .h(px(tick_len))
-                                        .bg(accent.opacity(opacity)),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(half_box - 0.5))
-                                        .top(px(half_box + tick_gap))
-                                        .w(px(1.5))
-                                        .h(px(tick_len))
-                                        .bg(accent.opacity(opacity)),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(half_box - tick_gap - tick_len))
-                                        .top(px(half_box - 0.5))
-                                        .w(px(tick_len))
-                                        .h(px(1.5))
-                                        .bg(accent.opacity(opacity)),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(half_box + tick_gap))
-                                        .top(px(half_box - 0.5))
-                                        .w(px(tick_len))
-                                        .h(px(1.5))
-                                        .bg(accent.opacity(opacity)),
-                                ),
-                        )
+                            let overlay_canvas = match &resolved.receiver {
+                                ResolvedReceiver::Camera {
+                                    fov_width_deg,
+                                    fov_height_deg,
+                                    rotation_deg,
+                                    ..
+                                } => {
+                                    let edges = project_camera_fov_edges(
+                                        &self.latest_view_info,
+                                        fwd_cam,
+                                        right_cam,
+                                        up_cam,
+                                        *fov_width_deg,
+                                        *fov_height_deg,
+                                        *rotation_deg,
+                                        bw,
+                                        bh,
+                                    );
+                                    let rot_deg = *rotation_deg;
+                                    gpui::canvas(
+                                        |_bounds, _window, _cx| {},
+                                        move |bounds, (), window, _cx| {
+                                            paint_camera_fov_overlay(
+                                                bounds,
+                                                &edges,
+                                                (sx, sy),
+                                                (right_cam.x, right_cam.y),
+                                                (up_cam.x, up_cam.y),
+                                                rot_deg,
+                                                accent,
+                                                opacity,
+                                                window,
+                                            );
+                                        },
+                                    )
+                                    .size_full()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .into_any_element()
+                                }
+                                ResolvedReceiver::Eyepiece { true_fov_deg, .. } => {
+                                    let ring = project_eyepiece_fov_ring(
+                                        &self.latest_view_info,
+                                        fwd_cam,
+                                        right_cam,
+                                        up_cam,
+                                        *true_fov_deg,
+                                        bw,
+                                        bh,
+                                    );
+                                    gpui::canvas(
+                                        |_bounds, _window, _cx| {},
+                                        move |bounds, (), window, _cx| {
+                                            paint_eyepiece_fov_overlay(
+                                                bounds,
+                                                &ring,
+                                                (sx, sy),
+                                                (right_cam.x, right_cam.y),
+                                                (up_cam.x, up_cam.y),
+                                                accent,
+                                                opacity,
+                                                window,
+                                            );
+                                        },
+                                    )
+                                    .size_full()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .into_any_element()
+                                }
+                            };
+
+                            el.child(overlay_canvas).child(
+                                div()
+                                    .id("planetarium_mount_reticle")
+                                    .absolute()
+                                    .left(px(sx as f32 - hit_d * 0.5))
+                                    .top(px(sy as f32 - hit_d * 0.5))
+                                    .w(px(hit_d))
+                                    .h(px(hit_d))
+                                    .cursor_pointer()
+                                    .tooltip(Tooltip::text(tip))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                                        this.follow_mount(ra_deg, dec_deg, cx);
+                                    })),
+                            )
+                        } else {
+                            let ring_d = 26.0_f32;
+                            let tick_len = 7.0_f32;
+                            let tick_gap = 5.0_f32;
+                            let half_box = (ring_d * 0.5).max(tick_gap + tick_len);
+                            let box_d = half_box * 2.0;
+
+                            el.child(
+                                div()
+                                    .id("planetarium_mount_reticle")
+                                    .absolute()
+                                    .left(px(sx as f32 - half_box))
+                                    .top(px(sy as f32 - half_box))
+                                    .w(px(box_d))
+                                    .h(px(box_d))
+                                    .cursor_pointer()
+                                    .tooltip(Tooltip::text(tip))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                                        this.follow_mount(ra_deg, dec_deg, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(half_box - ring_d * 0.5))
+                                            .top(px(half_box - ring_d * 0.5))
+                                            .w(px(ring_d))
+                                            .h(px(ring_d))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(accent.opacity(opacity)),
+                                    )
+                                    // 4 crisp crosshair ticks
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(half_box - 0.5))
+                                            .top(px(half_box - tick_gap - tick_len))
+                                            .w(px(1.5))
+                                            .h(px(tick_len))
+                                            .bg(accent.opacity(opacity)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(half_box - 0.5))
+                                            .top(px(half_box + tick_gap))
+                                            .w(px(1.5))
+                                            .h(px(tick_len))
+                                            .bg(accent.opacity(opacity)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(half_box - tick_gap - tick_len))
+                                            .top(px(half_box - 0.5))
+                                            .w(px(tick_len))
+                                            .h(px(1.5))
+                                            .bg(accent.opacity(opacity)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(half_box + tick_gap))
+                                            .top(px(half_box - 0.5))
+                                            .w(px(tick_len))
+                                            .h(px(1.5))
+                                            .bg(accent.opacity(opacity)),
+                                    ),
+                            )
+                        }
                     } else {
                         // Subtle, borderless directional chevron arrow along the viewport margin
                         let cx_mid = bw * 0.5;
@@ -3033,50 +3153,55 @@ fn paint_directional_mount_arrow(
     }
 }
 
-/// Computes the sky-aligned `(right_2d, up_2d)` unit vectors in camera XY space at the viewport center.
-fn sky_aligned_basis(
+/// Computes an orthonormal `(fwd_cam, right_cam, up_cam)` basis in camera space
+/// aligned to Celestial North (Equatorial) or Zenith (Alt-Az) at `fwd_cam`.
+fn sky_aligned_frame_cam(
     view_info: &PlanetariumViewInfo,
+    fwd_cam: DVec3,
     mount_type: MountType,
-) -> ((f64, f64), (f64, f64)) {
+) -> (DVec3, DVec3, DVec3) {
+    let fwd = fwd_cam.normalize_or_zero();
     let ref_cam = match mount_type {
         MountType::Equatorial => view_info.camera_to_icrs.transpose() * DVec3::Z,
         MountType::AltAz => view_info.camera_to_topo.transpose() * DVec3::Z,
     };
-    let len = ref_cam.x.hypot(ref_cam.y);
-    let up_2d = if len > 1e-4 {
-        (ref_cam.x / len, ref_cam.y / len)
+    let up_raw = ref_cam - fwd * ref_cam.dot(fwd);
+    let up_cam = if up_raw.length_squared() > 1e-8 {
+        up_raw.normalize()
     } else {
-        (0.0, 1.0)
+        let fallback = if fwd.x.abs() < 0.9 {
+            DVec3::X
+        } else {
+            DVec3::Y
+        };
+        (fallback - fwd * fallback.dot(fwd)).normalize()
     };
-    let right_2d = (up_2d.1, -up_2d.0);
-    (right_2d, up_2d)
+    let right_cam = up_cam.cross(fwd).normalize();
+    (fwd, right_cam, up_cam)
 }
 
 /// Projects the 4 edges of a rectangular camera sensor FOV into logical viewport coordinates.
 #[allow(clippy::too_many_arguments)]
 fn project_camera_fov_edges(
     view_info: &PlanetariumViewInfo,
+    fwd_cam: DVec3,
+    right_cam: DVec3,
+    up_cam: DVec3,
     fov_width_deg: f64,
     fov_height_deg: f64,
     rotation_deg: f64,
-    right_2d: (f64, f64),
-    up_2d: (f64, f64),
     bw: f64,
     bh: f64,
 ) -> [Vec<(f64, f64)>; 4] {
     let (sin_r, cos_r) = rotation_deg.to_radians().sin_cos();
-    let rx = right_2d.0 * cos_r + up_2d.0 * sin_r;
-    let ry = right_2d.1 * cos_r + up_2d.1 * sin_r;
-    let ux = -right_2d.0 * sin_r + up_2d.0 * cos_r;
-    let uy = -right_2d.1 * sin_r + up_2d.1 * cos_r;
+    let r_rot = right_cam * cos_r + up_cam * sin_r;
+    let u_rot = -right_cam * sin_r + up_cam * cos_r;
 
     let tx = (fov_width_deg.to_radians() * 0.5).tan();
     let ty = (fov_height_deg.to_radians() * 0.5).tan();
 
     let project_uv = |u: f64, v: f64| -> Option<(f64, f64)> {
-        let cx = u * tx * rx + v * ty * ux;
-        let cy = u * tx * ry + v * ty * uy;
-        let v_cam = DVec3::new(cx, cy, 1.0).normalize();
+        let v_cam = (fwd_cam + r_rot * (u * tx) + u_rot * (v * ty)).normalize();
         let (nx, ny) = view_info.projection.project_cam_dir(v_cam)?;
         Some(((nx * 0.5 + 0.5) * bw, (0.5 - ny * 0.5) * bh))
     };
@@ -3099,55 +3224,69 @@ fn project_camera_fov_edges(
     edges
 }
 
-/// Computes the projected eyepiece field-stop radius in logical pixels.
-fn eyepiece_projected_radius_px(
+/// Projects a circular eyepiece field stop into a closed logical-pixel polyline around `fwd_cam`.
+#[allow(clippy::too_many_arguments)]
+fn project_eyepiece_fov_ring(
     view_info: &PlanetariumViewInfo,
+    fwd_cam: DVec3,
+    right_cam: DVec3,
+    up_cam: DVec3,
     true_fov_deg: f64,
+    bw: f64,
     bh: f64,
-) -> Option<f64> {
+) -> Vec<(f64, f64)> {
     let theta_rad = (true_fov_deg * 0.5).to_radians();
     if !theta_rad.is_finite() || theta_rad <= 0.0 || theta_rad >= std::f64::consts::PI * 0.95 {
-        return None;
+        return Vec::new();
     }
-    let scale = view_info.projection.scale_factor().max(1e-12);
-    let r_ndc_y = view_info.projection.radial_distance(theta_rad) / scale;
-    let r_px = r_ndc_y * (bh * 0.5);
-    (r_px.is_finite() && r_px >= 2.0).then_some(r_px)
+    let (sin_t, cos_t) = theta_rad.sin_cos();
+    const SEGS: usize = 96;
+    let mut pts = Vec::with_capacity(SEGS + 1);
+    for i in 0..=SEGS {
+        let phi = (i as f64 / SEGS as f64) * std::f64::consts::TAU;
+        let (sin_p, cos_p) = phi.sin_cos();
+        let v_cam = (fwd_cam * cos_t + (right_cam * cos_p + up_cam * sin_p) * sin_t).normalize();
+        if let Some((nx, ny)) = view_info.projection.project_cam_dir(v_cam) {
+            pts.push(((nx * 0.5 + 0.5) * bw, (0.5 - ny * 0.5) * bh));
+        }
+    }
+    pts
 }
 
-fn is_point_near_edges(px: f64, py: f64, edges: &[Vec<(f64, f64)>; 4], threshold_px: f64) -> bool {
+fn is_point_near_polyline(px: f64, py: f64, pts: &[(f64, f64)], threshold_px: f64) -> bool {
     let thresh2 = threshold_px * threshold_px;
-    for edge in edges {
-        for pair in edge.windows(2) {
-            let (x0, y0) = pair[0];
-            let (x1, y1) = pair[1];
-            let dx = x1 - x0;
-            let dy = y1 - y0;
-            let len2 = dx * dx + dy * dy;
-            let t = if len2 > 1e-12 {
-                (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let nx = x0 + t * dx;
-            let ny = y0 + t * dy;
-            let d2 = (px - nx) * (px - nx) + (py - ny) * (py - ny);
-            if d2 <= thresh2 {
-                return true;
-            }
+    for pair in pts.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 1e-12 {
+            (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let nx = x0 + t * dx;
+        let ny = y0 + t * dy;
+        let d2 = (px - nx) * (px - nx) + (py - ny) * (py - ny);
+        if d2 <= thresh2 {
+            return true;
         }
     }
     false
 }
 
-fn is_point_near_circle(px: f64, py: f64, cx: f64, cy: f64, r_px: f64, threshold_px: f64) -> bool {
-    ((px - cx).hypot(py - cy) - r_px).abs() <= threshold_px
+fn is_point_near_edges(px: f64, py: f64, edges: &[Vec<(f64, f64)>; 4], threshold_px: f64) -> bool {
+    edges
+        .iter()
+        .any(|edge| is_point_near_polyline(px, py, edge, threshold_px))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn paint_camera_fov_overlay(
     bounds: Bounds<Pixels>,
     edges: &[Vec<(f64, f64)>; 4],
+    center_px: (f64, f64),
     right_2d: (f64, f64),
     up_2d: (f64, f64),
     rotation_deg: f64,
@@ -3157,8 +3296,8 @@ fn paint_camera_fov_overlay(
 ) {
     let ox = f32::from(bounds.origin.x);
     let oy = f32::from(bounds.origin.y);
-    let cx = ox + f32::from(bounds.size.width) * 0.5;
-    let cy = oy + f32::from(bounds.size.height) * 0.5;
+    let cx = ox + center_px.0 as f32;
+    let cy = oy + center_px.1 as f32;
 
     let halo_color = rgb(0x050811).alpha(0.55 * opacity);
     let stroke_color = accent.opacity(0.92 * opacity);
@@ -3204,25 +3343,29 @@ fn paint_camera_fov_overlay(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_eyepiece_fov_overlay(
     bounds: Bounds<Pixels>,
-    r_px: f64,
+    ring: &[(f64, f64)],
+    center_px: (f64, f64),
     right_2d: (f64, f64),
     up_2d: (f64, f64),
     accent: Hsla,
     opacity: f32,
     window: &mut Window,
 ) {
-    let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-    let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-    let r = r_px as f32;
+    if ring.len() < 2 {
+        return;
+    }
+    let ox = f32::from(bounds.origin.x);
+    let oy = f32::from(bounds.origin.y);
+    let cx = ox + center_px.0 as f32;
+    let cy = oy + center_px.1 as f32;
 
     let mut halo = gpui::PathBuilder::stroke(px(3.0));
     let mut circle = gpui::PathBuilder::stroke(px(1.5));
-    const SEGS: usize = 96;
-    for i in 0..=SEGS {
-        let a = (i as f32 / SEGS as f32) * std::f32::consts::TAU;
-        let pt = point(px(cx + a.cos() * r), px(cy + a.sin() * r));
+    for (i, &(x, y)) in ring.iter().enumerate() {
+        let pt = point(px(ox + x as f32), px(oy + y as f32));
         if i == 0 {
             halo.move_to(pt);
             circle.move_to(pt);
@@ -3238,7 +3381,10 @@ fn paint_eyepiece_fov_overlay(
         window.paint_path(b, accent.opacity(0.92 * opacity));
     }
 
-    if r >= 20.0 {
+    let r_approx = ring
+        .first()
+        .map_or(0.0, |&(x, y)| (x - center_px.0).hypot(y - center_px.1)) as f32;
+    if r_approx >= 20.0 {
         let mut ticks = gpui::PathBuilder::stroke(px(1.3));
         for (dx, dy) in [
             (right_2d.0 as f32, -right_2d.1 as f32),
@@ -3246,8 +3392,11 @@ fn paint_eyepiece_fov_overlay(
             (up_2d.0 as f32, -up_2d.1 as f32),
             (-up_2d.0 as f32, up_2d.1 as f32),
         ] {
-            ticks.move_to(point(px(cx + dx * (r - 7.0)), px(cy + dy * (r - 7.0))));
-            ticks.line_to(point(px(cx + dx * r), px(cy + dy * r)));
+            ticks.move_to(point(
+                px(cx + dx * (r_approx - 7.0)),
+                px(cy + dy * (r_approx - 7.0)),
+            ));
+            ticks.line_to(point(px(cx + dx * r_approx), px(cy + dy * r_approx)));
         }
         if let Ok(b) = ticks.build() {
             window.paint_path(b, accent.opacity(0.75 * opacity));
@@ -3385,12 +3534,14 @@ impl PlanetariumPanel {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_optical_train_overlay(
         &self,
         resolved: &ResolvedOpticalTrain,
         view_info: &PlanetariumViewInfo,
         proj_dims: (f64, f64),
         opacity: f32,
+        accent: Hsla,
         cx: &App,
     ) -> AnyElement {
         let (bw, bh) = proj_dims;
@@ -3398,9 +3549,10 @@ impl PlanetariumPanel {
         let popover_bg = colors.elevated_surface_background.alpha(0.84);
         let popover_border = colors.border.alpha(0.75);
         let text_color = colors.text;
-        let muted_text = colors.text_muted;
 
-        let (right_2d, up_2d) = sky_aligned_basis(view_info, resolved.mount_type);
+        let (fwd_cam, right_cam, up_cam) =
+            sky_aligned_frame_cam(view_info, DVec3::Z, resolved.mount_type);
+        let center_px = (bw * 0.5, bh * 0.5);
         let cursor_local = self.cursor_position.and_then(|pos| {
             let bounds = self.viewport_bounds.lock().ok().and_then(|g| *g)?;
             Some((
@@ -3418,15 +3570,15 @@ impl PlanetariumPanel {
             } => {
                 let edges = project_camera_fov_edges(
                     view_info,
+                    fwd_cam,
+                    right_cam,
+                    up_cam,
                     *fov_width_deg,
                     *fov_height_deg,
                     *rotation_deg,
-                    right_2d,
-                    up_2d,
                     bw,
                     bh,
                 );
-                let accent: Hsla = rgb(0xc084fc).into();
                 let hovered_pos = cursor_local
                     .filter(|&(cx_px, cy_px)| is_point_near_edges(cx_px, cy_px, &edges, 8.0));
 
@@ -3441,7 +3593,14 @@ impl PlanetariumPanel {
                             |_bounds, _window, _cx| {},
                             move |bounds, (), window, _cx| {
                                 paint_camera_fov_overlay(
-                                    bounds, &edges, right_2d, up_2d, rot_deg, accent, opacity,
+                                    bounds,
+                                    &edges,
+                                    center_px,
+                                    (right_cam.x, right_cam.y),
+                                    (up_cam.x, up_cam.y),
+                                    rot_deg,
+                                    accent,
+                                    opacity,
                                     window,
                                 );
                             },
@@ -3477,13 +3636,20 @@ impl PlanetariumPanel {
                     .into_any_element()
             }
             ResolvedReceiver::Eyepiece { true_fov_deg, .. } => {
-                let Some(r_px) = eyepiece_projected_radius_px(view_info, *true_fov_deg, bh) else {
+                let ring = project_eyepiece_fov_ring(
+                    view_info,
+                    fwd_cam,
+                    right_cam,
+                    up_cam,
+                    *true_fov_deg,
+                    bw,
+                    bh,
+                );
+                if ring.len() < 2 {
                     return gpui::Empty.into_any_element();
-                };
-                let accent: Hsla = rgb(0xf2c14e).into();
-                let hovered_pos = cursor_local.filter(|&(cx_px, cy_px)| {
-                    is_point_near_circle(cx_px, cy_px, bw * 0.5, bh * 0.5, r_px, 8.0)
-                });
+                }
+                let hovered_pos = cursor_local
+                    .filter(|&(cx_px, cy_px)| is_point_near_polyline(cx_px, cy_px, &ring, 8.0));
 
                 div()
                     .size_full()
@@ -3495,7 +3661,14 @@ impl PlanetariumPanel {
                             |_bounds, _window, _cx| {},
                             move |bounds, (), window, _cx| {
                                 paint_eyepiece_fov_overlay(
-                                    bounds, r_px, right_2d, up_2d, accent, opacity, window,
+                                    bounds,
+                                    &ring,
+                                    center_px,
+                                    (right_cam.x, right_cam.y),
+                                    (up_cam.x, up_cam.y),
+                                    accent,
+                                    opacity,
+                                    window,
                                 );
                             },
                         )
@@ -3521,7 +3694,7 @@ impl PlanetariumPanel {
                                     div()
                                         .font_buffer(cx)
                                         .text_size(px(10.5))
-                                        .text_color(muted_text)
+                                        .text_color(text_color)
                                         .whitespace_nowrap()
                                         .child(resolved.train_name.clone()),
                                 ),
@@ -3934,11 +4107,12 @@ mod tests {
         let bh = 1000.0;
         let edges = project_camera_fov_edges(
             &view_info,
+            DVec3::Z,
+            DVec3::X,
+            DVec3::Y,
             2.6613,
             1.7784,
             0.0,
-            (1.0, 0.0),
-            (0.0, 1.0),
             bw,
             bh,
         );
@@ -3949,7 +4123,9 @@ mod tests {
             * (bh * 0.5);
         assert!(((bottom_y - top_y) * 0.5 - expected_half_h).abs() < 0.5);
 
-        let r_ep = eyepiece_projected_radius_px(&view_info, 2.7083, bh).unwrap();
+        let ring =
+            project_eyepiece_fov_ring(&view_info, DVec3::Z, DVec3::X, DVec3::Y, 2.7083, bw, bh);
+        let r_ep = (ring[0].0 - bw * 0.5).hypot(ring[0].1 - bh * 0.5);
         let expected_r = ((2.7083_f64 * 0.5).to_radians().tan()
             / (cam_fov_y_deg * 0.5).to_radians().tan())
             * (bh * 0.5);
@@ -3962,21 +4138,23 @@ mod tests {
             8.0
         ));
         assert!(!is_point_near_edges(bw * 0.5, bh * 0.5, &edges, 8.0));
-        assert!(is_point_near_circle(
+        assert!(is_point_near_polyline(
             bw * 0.5 + r_ep,
             bh * 0.5,
-            bw * 0.5,
-            bh * 0.5,
-            r_ep,
+            &ring,
             8.0
         ));
-        assert!(!is_point_near_circle(
-            bw * 0.5,
-            bh * 0.5,
-            bw * 0.5,
-            bh * 0.5,
-            r_ep,
-            8.0
-        ));
+        assert!(!is_point_near_polyline(bw * 0.5, bh * 0.5, &ring, 8.0));
+
+        // Off-center sky direction (tilted 2° right) projects centered around the off-center point.
+        let off_fwd = DVec3::new(2.0_f64.to_radians().sin(), 0.0, 2.0_f64.to_radians().cos());
+        let (off_fwd, off_r, off_u) =
+            sky_aligned_frame_cam(&view_info, off_fwd, MountType::Equatorial);
+        let off_ring = project_eyepiece_fov_ring(&view_info, off_fwd, off_r, off_u, 2.7083, bw, bh);
+        let (nx, ny) = view_info.projection.project_cam_dir(off_fwd).unwrap();
+        let off_cx = (nx * 0.5 + 0.5) * bw;
+        let off_cy = (0.5 - ny * 0.5) * bh;
+        let off_r_px = (off_ring[0].0 - off_cx).hypot(off_ring[0].1 - off_cy);
+        assert!((off_r_px - expected_r).abs() < 2.0);
     }
 }

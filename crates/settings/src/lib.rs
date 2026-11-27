@@ -1,8 +1,12 @@
+pub mod overlay_colors;
 pub mod quick_layers;
 pub mod shortcuts;
 pub mod state;
 pub mod window;
 
+pub use overlay_colors::{
+    DEFAULT_MOUNT_LIVE_HEX, DEFAULT_OPTICAL_TRAIN_HEX, GlobalOverlayColors, OverlayColors,
+};
 pub use quick_layers::{ICON_LAYER_CLOUDS, ICON_LAYER_TRAJECTORIES, LayerPillStyle, QuickLayer};
 
 pub use shortcuts::{

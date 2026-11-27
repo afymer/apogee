@@ -38,6 +38,7 @@ pub fn init_with_store(store: DocumentStore, cx: &mut App) {
         frame_profiler_open: false,
     });
     cx.set_global(GlobalSettings(model));
+    cx.set_global(crate::GlobalOverlayColors::default());
 }
 
 impl SettingsModel {

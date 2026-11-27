@@ -209,7 +209,7 @@ impl QuickLayer {
             Self::AltAzGrid => rgb(0x66b5f5).into(),
             Self::EquatorialGrid => rgb(0xeb9b56).into(),
             Self::Trajectories => rgb(0x5fd4c8).into(),
-            Self::OpticsOverlay => rgb(0xc084fc).into(),
+            Self::OpticsOverlay => rgb(crate::DEFAULT_OPTICAL_TRAIN_HEX).into(),
             Self::SolarSystem => rgb(0xf7c957).into(),
             Self::SkyLimits => rgb(0xf59447).into(),
             Self::Clouds => rgb(0x9bc4e8).into(),
