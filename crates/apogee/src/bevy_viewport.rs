@@ -3115,6 +3115,35 @@ fn eyepiece_projected_radius_px(
     (r_px.is_finite() && r_px >= 2.0).then_some(r_px)
 }
 
+fn is_point_near_edges(px: f64, py: f64, edges: &[Vec<(f64, f64)>; 4], threshold_px: f64) -> bool {
+    let thresh2 = threshold_px * threshold_px;
+    for edge in edges {
+        for pair in edge.windows(2) {
+            let (x0, y0) = pair[0];
+            let (x1, y1) = pair[1];
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 1e-12 {
+                (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let nx = x0 + t * dx;
+            let ny = y0 + t * dy;
+            let d2 = (px - nx) * (px - nx) + (py - ny) * (py - ny);
+            if d2 <= thresh2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_point_near_circle(px: f64, py: f64, cx: f64, cy: f64, r_px: f64, threshold_px: f64) -> bool {
+    ((px - cx).hypot(py - cy) - r_px).abs() <= threshold_px
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_camera_fov_overlay(
     bounds: Bounds<Pixels>,
@@ -3372,7 +3401,13 @@ impl PlanetariumPanel {
         let muted_text = colors.text_muted;
 
         let (right_2d, up_2d) = sky_aligned_basis(view_info, resolved.mount_type);
-        let hud_text = format!("{} · {}", resolved.train_name, resolved.hud_detail());
+        let cursor_local = self.cursor_position.and_then(|pos| {
+            let bounds = self.viewport_bounds.lock().ok().and_then(|g| *g)?;
+            Some((
+                f64::from(pos.x - bounds.origin.x),
+                f64::from(pos.y - bounds.origin.y),
+            ))
+        });
 
         match &resolved.receiver {
             ResolvedReceiver::Camera {
@@ -3392,15 +3427,8 @@ impl PlanetariumPanel {
                     bh,
                 );
                 let accent: Hsla = rgb(0xc084fc).into();
-                let mut max_y = bh * 0.5;
-                for pt in &edges {
-                    for (_, y) in pt {
-                        if *y > max_y {
-                            max_y = *y;
-                        }
-                    }
-                }
-                let badge_y = (max_y + 10.0).clamp(12.0, (bh - 34.0).max(12.0));
+                let hovered_pos = cursor_local
+                    .filter(|&(cx_px, cy_px)| is_point_near_edges(cx_px, cy_px, &edges, 8.0));
 
                 let rot_deg = *rotation_deg;
                 div()
@@ -3420,40 +3448,32 @@ impl PlanetariumPanel {
                         )
                         .size_full(),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(
-                                (bw * 0.5 - 150.0).clamp(12.0, (bw - 312.0).max(12.0)) as f32
-                            ))
-                            .top(px(badge_y as f32))
-                            .w(px(300.0))
-                            .flex()
-                            .justify_center()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .bg(popover_bg)
-                                    .border_1()
-                                    .border_color(popover_border)
-                                    .opacity(opacity)
-                                    .child(
-                                        div().size(px(6.0)).rounded_full().flex_none().bg(accent),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_buffer(cx)
-                                            .text_size(px(10.5))
-                                            .text_color(text_color)
-                                            .whitespace_nowrap()
-                                            .child(hud_text),
-                                    ),
-                            ),
-                    )
+                    .when_some(hovered_pos, |el, (cx_px, cy_px)| {
+                        el.child(
+                            h_flex()
+                                .absolute()
+                                .left(px((cx_px + 12.0).clamp(12.0, (bw - 220.0).max(12.0)) as f32))
+                                .top(px((cy_px - 26.0).clamp(12.0, (bh - 34.0).max(12.0)) as f32))
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(popover_bg)
+                                .border_1()
+                                .border_color(popover_border)
+                                .opacity(opacity)
+                                .child(div().size(px(6.0)).rounded_full().flex_none().bg(accent))
+                                .child(
+                                    div()
+                                        .font_buffer(cx)
+                                        .text_size(px(10.5))
+                                        .text_color(text_color)
+                                        .whitespace_nowrap()
+                                        .child(resolved.train_name.clone()),
+                                ),
+                        )
+                    })
                     .into_any_element()
             }
             ResolvedReceiver::Eyepiece { true_fov_deg, .. } => {
@@ -3461,7 +3481,9 @@ impl PlanetariumPanel {
                     return gpui::Empty.into_any_element();
                 };
                 let accent: Hsla = rgb(0xf2c14e).into();
-                let badge_y = (bh * 0.5 + r_px + 10.0).clamp(12.0, (bh - 34.0).max(12.0));
+                let hovered_pos = cursor_local.filter(|&(cx_px, cy_px)| {
+                    is_point_near_circle(cx_px, cy_px, bw * 0.5, bh * 0.5, r_px, 8.0)
+                });
 
                 div()
                     .size_full()
@@ -3479,40 +3501,32 @@ impl PlanetariumPanel {
                         )
                         .size_full(),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(
-                                (bw * 0.5 - 150.0).clamp(12.0, (bw - 312.0).max(12.0)) as f32
-                            ))
-                            .top(px(badge_y as f32))
-                            .w(px(300.0))
-                            .flex()
-                            .justify_center()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .bg(popover_bg)
-                                    .border_1()
-                                    .border_color(popover_border)
-                                    .opacity(opacity)
-                                    .child(
-                                        div().size(px(6.0)).rounded_full().flex_none().bg(accent),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_buffer(cx)
-                                            .text_size(px(10.5))
-                                            .text_color(muted_text)
-                                            .whitespace_nowrap()
-                                            .child(hud_text),
-                                    ),
-                            ),
-                    )
+                    .when_some(hovered_pos, |el, (cx_px, cy_px)| {
+                        el.child(
+                            h_flex()
+                                .absolute()
+                                .left(px((cx_px + 12.0).clamp(12.0, (bw - 220.0).max(12.0)) as f32))
+                                .top(px((cy_px - 26.0).clamp(12.0, (bh - 34.0).max(12.0)) as f32))
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(popover_bg)
+                                .border_1()
+                                .border_color(popover_border)
+                                .opacity(opacity)
+                                .child(div().size(px(6.0)).rounded_full().flex_none().bg(accent))
+                                .child(
+                                    div()
+                                        .font_buffer(cx)
+                                        .text_size(px(10.5))
+                                        .text_color(muted_text)
+                                        .whitespace_nowrap()
+                                        .child(resolved.train_name.clone()),
+                                ),
+                        )
+                    })
                     .into_any_element()
             }
         }
@@ -3940,5 +3954,29 @@ mod tests {
             / (cam_fov_y_deg * 0.5).to_radians().tan())
             * (bh * 0.5);
         assert!((r_ep - expected_r).abs() < 0.5);
+
+        assert!(is_point_near_edges(
+            edges[0][0].0,
+            edges[0][0].1 + 3.0,
+            &edges,
+            8.0
+        ));
+        assert!(!is_point_near_edges(bw * 0.5, bh * 0.5, &edges, 8.0));
+        assert!(is_point_near_circle(
+            bw * 0.5 + r_ep,
+            bh * 0.5,
+            bw * 0.5,
+            bh * 0.5,
+            r_ep,
+            8.0
+        ));
+        assert!(!is_point_near_circle(
+            bw * 0.5,
+            bh * 0.5,
+            bw * 0.5,
+            bh * 0.5,
+            r_ep,
+            8.0
+        ));
     }
 }

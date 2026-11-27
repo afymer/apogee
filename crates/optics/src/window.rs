@@ -945,7 +945,7 @@ impl OpticsManagerWindow {
                                     e.id.clone(),
                                     e.name.clone(),
                                     format!(
-                                        "{:.0}mm · {:.0}°",
+                                        "{:.0}mm {:.0}°",
                                         e.focal_length_mm, e.apparent_fov_deg
                                     ),
                                 )
@@ -1358,7 +1358,7 @@ impl OpticsManagerWindow {
                     self.selector_pill(
                         ("optics_ep_opt", idx),
                         format!(
-                            "{} ({:.0}mm · {:.0}°)",
+                            "{} ({:.0}mm, {:.0}°)",
                             ep.name, ep.focal_length_mm, ep.apparent_fov_deg
                         ),
                         selected,
@@ -1460,7 +1460,7 @@ impl OpticsManagerWindow {
     ) -> AnyElement {
         let colors = cx.theme().colors();
         let summary_line = format!(
-            "{:.0} mm · f/{:.1}",
+            "{:.0} mm  f/{:.1}",
             resolved.effective_focal_length_mm, resolved.effective_focal_ratio
         );
         let detail_line = resolved.hud_detail();

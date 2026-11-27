@@ -260,7 +260,7 @@ impl ResolvedOpticalTrain {
                 magnification,
                 ..
             } => format!(
-                "{} · {:.0}×",
+                "{} ({:.0}×)",
                 format_angle_compact(*true_fov_deg),
                 magnification
             ),
@@ -277,7 +277,7 @@ impl ResolvedOpticalTrain {
                 rotation_deg,
                 ..
             } => format!(
-                "{} × {} · {:.2}\"/px · PA {:.0}°",
+                "{} × {}, {:.2}\"/px, PA {:.0}°",
                 format_angle_compact(*fov_width_deg),
                 format_angle_compact(*fov_height_deg),
                 pixel_scale_arcsec,
@@ -289,7 +289,7 @@ impl ResolvedOpticalTrain {
                 exit_pupil_mm,
                 ..
             } => format!(
-                "TFOV {} · {:.0}× · {:.1} mm",
+                "TFOV {}, {:.0}×, {:.1} mm",
                 format_angle_compact(*true_fov_deg),
                 magnification,
                 exit_pupil_mm
