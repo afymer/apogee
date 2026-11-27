@@ -3,8 +3,9 @@
 Astrophotography desktop app (GPUI + Bevy/wgpu) and Raspberry Pi hardware daemon (`daemon`) written in Rust (edition 2024).
 
 ## Workflow & Verification
-- **VCS**: This repo uses Jujutsu (`jj`). Inspect changes with `jj status` / `jj diff`, commit with `jj describe` / `jj split` / `jj new` using conventional commits (`feat(scope): ...`, `fix(scope): ...`, `perf(scope): ...`).
-- **Verify**: `cargo clippy --workspace --all-targets && cargo test --workspace` (workspace clippy sets `all = deny`, `pedantic = warn`).
+Every task that modifies files ends with a formatted, passing workspace and a committed Jujutsu (`jj`) change, leaving `@` clean and empty:
+- **Format & verify**: Run `cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace` after Rust changes (workspace clippy sets `all = deny`, `pedantic = warn`).
+- **Commit (`jj`)**: Use `jj` for all VCS operations (`jj status`, `jj diff`, `jj log`). Always commit completed work before replying with `jj commit -m "<type>(<scope>): <summary>"` (or `jj split` for distinct logical changes) using conventional commits (`feat`, `fix`, `perf`, `refactor`, `chore`, `docs`).
 - **Offline simulation**: Run `apogee` or `daemon` with `--sim` (or `APOGEE_SIM=1`) to use simulated camera and NEQ6-Pro mount backends without USB/serial hardware.
 - **Raspberry Pi cross-build**: Uses `Cargo.cross.toml`, `Dockerfile.cross`, and `scripts/build-rpi.sh` targeting `crates/daemon` only. Keep daemon crates (`protocol`, `controller`, `drivers/*`, `daemon`) free of GPUI/Bevy dependencies.
 
