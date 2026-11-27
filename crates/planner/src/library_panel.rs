@@ -1,6 +1,4 @@
-use celestial::coords::{parse_dec_degrees, parse_ra_degrees};
 use client::{DaemonCommandSender, GlobalDaemonState};
-use components::TextField;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
     Render, Window, div, prelude::*, px,
@@ -26,20 +24,16 @@ use crate::state::{
     GlobalNightPlan, format_unix_hm, is_session_locked, observer_evening_date_and_start,
 };
 
-/// Left dock panel holding session-wide controls: schedule date, execution, night policies, and target entry.
+/// Left dock panel holding session-wide controls: schedule date, execution, and night policies.
 pub struct PlanLibraryPanel {
     focus_handle: FocusHandle,
     start_immediately: bool,
-    name_input: Entity<TextField>,
-    ra_input: Entity<TextField>,
-    dec_input: Entity<TextField>,
-    add_error: Option<String>,
 }
 
 impl EventEmitter<PanelEvent> for PlanLibraryPanel {}
 
 impl PlanLibraryPanel {
-    pub fn build(window: &mut Window, cx: &mut App) -> Entity<Self> {
+    pub fn build(_window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             if let Some(plan) = cx.try_global::<GlobalNightPlan>().map(|g| g.0.clone()) {
                 cx.observe(&plan, |_this: &mut Self, _m, cx| cx.notify())
@@ -54,25 +48,9 @@ impl PlanLibraryPanel {
                     .detach();
             }
 
-            let name_input = cx.new(|cx| TextField::new("", window, cx).placeholder("M31"));
-            let ra_input = cx.new(|cx| {
-                TextField::new("", window, cx)
-                    .placeholder("00h 42m 44s")
-                    .monospace(true)
-            });
-            let dec_input = cx.new(|cx| {
-                TextField::new("", window, cx)
-                    .placeholder("+41d 16m 09s")
-                    .monospace(true)
-            });
-
             Self {
                 focus_handle: cx.focus_handle(),
                 start_immediately: false,
-                name_input,
-                ra_input,
-                dec_input,
-                add_error: None,
             }
         })
     }
@@ -132,50 +110,6 @@ impl PlanLibraryPanel {
             .map_or(cur_date_str, |d| d.to_string());
 
         plan_entity.update(cx, |m, cx| m.set_night_date(next_date, cx));
-    }
-
-    fn submit_manual_target(&mut self, cx: &mut Context<Self>) {
-        let name = self.name_input.read(cx).text().trim().to_string();
-        if name.is_empty() {
-            self.add_error = Some("Enter a target name".to_string());
-            cx.notify();
-            return;
-        }
-        let ra_str = self.ra_input.read(cx).text().trim().to_string();
-        let dec_str = self.dec_input.read(cx).text().trim().to_string();
-        let Some(ra_deg) = parse_ra_degrees(&ra_str) else {
-            self.add_error = Some("Invalid RA (e.g. 00h42m44s or 10.68)".to_string());
-            cx.notify();
-            return;
-        };
-        let Some(dec_deg) = parse_dec_degrees(&dec_str) else {
-            self.add_error = Some("Invalid Dec (e.g. +41d16m or 41.27)".to_string());
-            cx.notify();
-            return;
-        };
-        self.add_error = None;
-
-        let (night_date, default_start) = cx
-            .try_global::<GlobalObserver>()
-            .map(|g| observer_evening_date_and_start(g.0.read(cx)))
-            .unwrap_or_else(|| {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64;
-                (String::new(), ((now + 299) / 300) * 300)
-            });
-
-        if let Some(plan_entity) = cx.try_global::<GlobalNightPlan>().map(|g| g.0.clone()) {
-            let date_opt = (!night_date.is_empty()).then_some(night_date);
-            plan_entity.update(cx, |m, cx| {
-                m.add_target(name, ra_deg, dec_deg, date_opt, default_start, None, cx);
-            });
-            self.name_input.update(cx, |f, cx| f.set_text("", cx));
-            self.ra_input.update(cx, |f, cx| f.set_text("", cx));
-            self.dec_input.update(cx, |f, cx| f.set_text("", cx));
-        }
-        cx.notify();
     }
 
     fn render_date_header(
@@ -553,34 +487,6 @@ impl PlanLibraryPanel {
             ))
             .into_any_element()
     }
-
-    fn render_add_target_section(&self, locked: bool, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .gap_1p5()
-            .child(
-                Label::new("Add Target")
-                    .size(LabelSize::Small)
-                    .color(Color::Default),
-            )
-            .child(self.name_input.clone())
-            .child(self.ra_input.clone())
-            .child(self.dec_input.clone())
-            .children(
-                self.add_error
-                    .clone()
-                    .map(|err| Label::new(err).size(LabelSize::XSmall).color(Color::Error)),
-            )
-            .child(
-                Button::new("pl_submit_add_target_btn", "+ Add Target")
-                    .style(ButtonStyle::Subtle)
-                    .label_size(LabelSize::Small)
-                    .disabled(locked)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.submit_manual_target(cx);
-                    })),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for PlanLibraryPanel {
@@ -603,8 +509,6 @@ impl Render for PlanLibraryPanel {
             .child(self.render_run_section(cx))
             .child(Divider::horizontal())
             .child(self.render_night_policy_section(locked, cx))
-            .child(Divider::horizontal())
-            .child(self.render_add_target_section(locked, cx))
     }
 }
 
