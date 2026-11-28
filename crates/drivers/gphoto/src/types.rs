@@ -28,7 +28,9 @@ pub enum DeleteError {
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CameraFileRef {
     pub folder: String,
     pub filename: String,

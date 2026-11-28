@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use tracing::{info, warn};
 
+use crate::backend::Clock;
+
 /// Parses a gphoto2 USB port string (`"usb:BBB,DDD"`) into a Linux `/dev/bus/usb/BBB/DDD` path.
 pub fn parse_gphoto_usb_devnode(port: &str) -> Option<String> {
     let rest = port.trim().strip_prefix("usb:")?;
@@ -22,6 +24,84 @@ pub fn lcus_relay_frame(channel: u8, on: bool) -> [u8; 4] {
     let state = u8::from(on);
     let checksum = 0xA0u8.wrapping_add(channel).wrapping_add(state);
     [0xA0, channel, state, checksum]
+}
+
+/// L2 synchronous recovery: Linux `USBDEVFS_RESET` ioctl + optional external USB reset command
+/// (`APOGEE_CAMERA_USB_RESET_CMD` or `APOGEE_CAMERA_RESET_CMD`, e.g. `uhubctl`).
+pub fn reset_usb_l2_sync(last_usb_port: Option<&str>) {
+    #[cfg(target_os = "linux")]
+    if let Some(port) = last_usb_port
+        && let Some(devnode) = parse_gphoto_usb_devnode(port)
+    {
+        match usbdevfs_reset(&devnode) {
+            Ok(()) => info!("Issued USBDEVFS_RESET on {devnode}"),
+            Err(err) => warn!("USBDEVFS_RESET on {devnode} failed: {err}"),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = last_usb_port;
+
+    for var in ["APOGEE_CAMERA_USB_RESET_CMD", "APOGEE_CAMERA_RESET_CMD"] {
+        if let Ok(cmd) = std::env::var(var)
+            && !cmd.trim().is_empty()
+        {
+            run_shell_command_sync(var, cmd.trim());
+        }
+    }
+}
+
+/// L3 synchronous recovery: GPIO dummy-battery / LCUS relay power cut (>= 3 s off) +
+/// re-enumeration wait.
+pub fn power_cut_l3_sync(clock: &dyn Clock) {
+    let mut did_cut = false;
+
+    if let Ok(relay_port) = std::env::var("APOGEE_CAMERA_RELAY_PORT")
+        && !relay_port.trim().is_empty()
+    {
+        let channel: u8 = std::env::var("APOGEE_CAMERA_RELAY_CHANNEL")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(1);
+        let off_secs: u64 = std::env::var("APOGEE_CAMERA_RELAY_OFF_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(4)
+            .max(3);
+        let port = relay_port.trim();
+        info!("L3 power-cut via LCUS relay on {port} (ch={channel}, off={off_secs}s)");
+        if let Err(err) = send_lcus_frame(port, lcus_relay_frame(channel, true)) {
+            warn!("Failed to energize LCUS relay on {port}: {err}");
+        } else {
+            clock.sleep(Duration::from_secs(off_secs));
+            if let Err(err) = send_lcus_frame(port, lcus_relay_frame(channel, false)) {
+                warn!("Failed to release LCUS relay on {port}: {err}");
+            } else {
+                did_cut = true;
+            }
+        }
+    }
+
+    if let Ok(gpio_cmd) = std::env::var("APOGEE_CAMERA_GPIO_CMD")
+        && !gpio_cmd.trim().is_empty()
+    {
+        run_shell_command_sync("APOGEE_CAMERA_GPIO_CMD", gpio_cmd.trim());
+        clock.sleep(Duration::from_secs(3));
+        did_cut = true;
+    }
+
+    if did_cut {
+        info!("L3 power restored; waiting 2s for USB re-enumeration");
+        clock.sleep(Duration::from_secs(2));
+    }
+}
+
+fn run_shell_command_sync(label: &str, cmd: &str) {
+    info!("Running {label}: {cmd}");
+    match std::process::Command::new("sh").arg("-c").arg(cmd).status() {
+        Ok(status) if status.success() => info!("{label} succeeded"),
+        Ok(status) => warn!("{label} exited with {status}"),
+        Err(err) => warn!("Failed to spawn {label}: {err}"),
+    }
 }
 
 /// Performs layered hardware recovery for a wedged camera:

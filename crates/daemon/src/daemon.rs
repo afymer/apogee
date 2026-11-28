@@ -29,6 +29,31 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if let Some(pos) = std::env::args().position(|a| a == "--hil-soak") {
+        let cycles = std::env::args()
+            .nth(pos + 1)
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(200);
+        let exe = std::env::current_exe()?;
+        let backend = gphoto::worker::WorkerBackend::new(exe, vec!["--camera-worker".into()]);
+        let mut sm = gphoto::state_machine::CameraStateMachine::new(
+            backend,
+            gphoto::backend::SystemClock::new(),
+        );
+        let report = gphoto::soak::run_hil_soak(
+            &mut sm,
+            &gphoto::soak::SoakConfig {
+                cycles,
+                ..Default::default()
+            },
+        );
+        println!("{report:#?}");
+        if !report.passed {
+            anyhow::bail!("HIL soak failed");
+        }
+        return Ok(());
+    }
+
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     tracing_subscriber::fmt()

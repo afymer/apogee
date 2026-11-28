@@ -1,6 +1,11 @@
 pub mod actor;
+pub mod backend;
 pub mod handle;
+pub mod libgphoto_backend;
 pub mod reset;
+pub mod soak;
+pub mod spy;
+pub mod state_machine;
 pub mod types;
 pub mod worker;
 
