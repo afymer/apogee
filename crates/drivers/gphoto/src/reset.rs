@@ -34,7 +34,10 @@ pub fn reset_usb_l2_sync(last_usb_port: Option<&str>) {
         && let Some(devnode) = parse_gphoto_usb_devnode(port)
     {
         match usbdevfs_reset(&devnode) {
-            Ok(()) => info!("Issued USBDEVFS_RESET on {devnode}"),
+            Ok(()) => {
+                info!("Issued USBDEVFS_RESET on {devnode}; waiting 1.5s for re-enumeration");
+                std::thread::sleep(Duration::from_millis(1500));
+            }
             Err(err) => warn!("USBDEVFS_RESET on {devnode} failed: {err}"),
         }
     }

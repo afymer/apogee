@@ -107,6 +107,14 @@ impl CameraBackend for GphotoSession {
             }
         }
 
+        // Defensively drop LiveView if a prior session was killed while viewfinder=1.
+        if let Ok(Widget::Toggle(w)) = camera.config_key::<Widget>("viewfinder").wait()
+            && w.toggled() == Some(true)
+        {
+            w.set_toggled(false);
+            let _ = camera.set_config(&w).wait();
+        }
+
         self.camera = Some(camera);
         Ok(ConnectInfo {
             model,

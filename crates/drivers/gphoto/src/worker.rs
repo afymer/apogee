@@ -377,6 +377,18 @@ impl WorkerBackend {
         }
     }
 
+    /// Immediately `SIGKILL`s and reaps the child worker process (used by `--hil-chaos`).
+    pub fn kill_worker_now(&mut self) {
+        if let Some(w) = self.worker.take() {
+            w.kill();
+        }
+    }
+
+    /// Returns the last observed USB port string (e.g. `"usb:001,013"`).
+    pub fn last_usb_port(&self) -> Option<&str> {
+        self.last_usb_port.as_deref()
+    }
+
     fn exchange(
         &mut self,
         req: &WorkerRequest,

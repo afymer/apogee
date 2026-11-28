@@ -62,6 +62,16 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if std::env::args().any(|a| a == "--hil-chaos") {
+        let exe = std::env::current_exe()?;
+        let report = gphoto::soak::run_hil_chaos(exe, vec!["--camera-worker".into()]);
+        println!("{report:#?}");
+        if !report.passed {
+            anyhow::bail!("HIL chaos test failed");
+        }
+        return Ok(());
+    }
+
     let sim_mode = std::env::args().any(|a| a == "--sim" || a == "--simulate")
         || matches!(
             std::env::var("APOGEE_SIM").ok().as_deref(),
