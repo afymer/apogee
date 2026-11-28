@@ -29,6 +29,14 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_target(false)
+        .with_file(true)
+        .with_line_number(true)
+        .init();
+
     if let Some(pos) = std::env::args().position(|a| a == "--hil-soak") {
         let cycles = std::env::args()
             .nth(pos + 1)
@@ -53,15 +61,6 @@ async fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
-
-    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-
-    tracing_subscriber::fmt()
-        .with_env_filter(env_filter)
-        .with_target(false)
-        .with_file(true)
-        .with_line_number(true)
-        .init();
 
     let sim_mode = std::env::args().any(|a| a == "--sim" || a == "--simulate")
         || matches!(

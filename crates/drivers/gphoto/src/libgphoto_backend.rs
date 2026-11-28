@@ -50,6 +50,17 @@ impl GphotoSession {
         self.camera.as_ref().ok_or(BackendError::NotConnected)
     }
 
+    fn resolve_widget(camera: &gphoto2::Camera, key: &str) -> Result<Widget, BackendError> {
+        match camera.config_key::<Widget>(key).wait() {
+            Ok(w) => Ok(w),
+            Err(err) if key == "eosviewfinder" => camera
+                .config_key::<Widget>("viewfinder")
+                .wait()
+                .map_err(|_| map_gphoto_error(err)),
+            Err(err) => Err(map_gphoto_error(err)),
+        }
+    }
+
     fn query_capabilities(camera: &gphoto2::Camera) -> Option<CameraCapabilities> {
         let abilities = camera.abilities();
         let raw_model = abilities.model();
@@ -100,10 +111,7 @@ impl CameraBackend for GphotoSession {
 
     fn get_config(&mut self, key: &str, _timeout: Duration) -> Result<ConfigEntry, BackendError> {
         let camera = self.camera()?;
-        let widget = camera
-            .config_key::<Widget>(key)
-            .wait()
-            .map_err(map_gphoto_error)?;
+        let widget = Self::resolve_widget(camera, key)?;
         let (value, choices) = match widget {
             Widget::Radio(w) => (w.choice(), w.choices_iter().collect()),
             Widget::Toggle(w) => {
@@ -137,13 +145,34 @@ impl CameraBackend for GphotoSession {
         _timeout: Duration,
     ) -> Result<(), BackendError> {
         let camera = self.camera()?;
-        let widget = camera
-            .config_key::<Widget>(key)
-            .wait()
-            .map_err(map_gphoto_error)?;
+        let widget = Self::resolve_widget(camera, key)?;
 
         match &widget {
-            Widget::Radio(w) => w.set_choice(value).map_err(map_gphoto_error)?,
+            Widget::Radio(w) => {
+                let resolved_value: String = if key == "eosremoterelease" {
+                    let choices: Vec<String> = w.choices_iter().collect();
+                    if choices.iter().any(|c| c == value) {
+                        value.to_string()
+                    } else if matches!(value, "Immediate" | "Press Full") {
+                        ["Immediate", "Press Full", "Press Full MF", "Press Full AF"]
+                            .into_iter()
+                            .find(|cand| choices.iter().any(|c| c == cand))
+                            .unwrap_or(value)
+                            .to_string()
+                    } else if value == "Release Full" {
+                        ["Release Full", "Release"]
+                            .into_iter()
+                            .find(|cand| choices.iter().any(|c| c == cand))
+                            .unwrap_or(value)
+                            .to_string()
+                    } else {
+                        value.to_string()
+                    }
+                } else {
+                    value.to_string()
+                };
+                w.set_choice(&resolved_value).map_err(map_gphoto_error)?;
+            }
             Widget::Toggle(w) => {
                 let on = matches!(
                     value.trim().to_ascii_lowercase().as_str(),

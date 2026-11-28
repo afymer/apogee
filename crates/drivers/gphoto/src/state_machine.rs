@@ -44,8 +44,8 @@ impl Default for PtpTimeouts {
         Self {
             connect: Duration::from_secs(10),
             config: Duration::from_secs(2),
-            drain_poll: Duration::from_millis(50),
-            drain_deadline: Duration::from_millis(100),
+            drain_poll: Duration::from_millis(75),
+            drain_deadline: Duration::from_millis(1500),
             manual_capture_margin: Duration::from_secs(10),
             bulb_readout: Duration::from_secs(15),
             download: Duration::from_secs(15),
@@ -53,7 +53,7 @@ impl Default for PtpTimeouts {
             preview: Duration::from_secs(2),
             live_view_cooldown: Duration::from_millis(500),
             busy_retry_budget: 3,
-            max_drain_events: 64,
+            max_drain_events: 256,
         }
     }
 }

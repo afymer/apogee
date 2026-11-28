@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use tracing::{error, info};
+
 use crate::backend::{CameraBackend, Clock};
 use crate::state_machine::CameraStateMachine;
 
@@ -29,6 +31,7 @@ pub struct SoakReport {
     pub l1_recoveries: u64,
     pub l2_recoveries: u64,
     pub l3_recoveries: u64,
+    pub last_error: Option<String>,
     pub passed: bool,
 }
 
@@ -40,18 +43,51 @@ pub fn run_hil_soak<B: CameraBackend, C: Clock>(
 ) -> SoakReport {
     let mut unrecovered_hangs = 0u64;
     let mut cycles_completed = 0usize;
+    let mut last_error: Option<String> = None;
 
-    if sm.connect().is_err()
-        || sm
-            .set_config("capturetarget", &config.capture_target)
-            .is_err()
-    {
-        unrecovered_hangs += 1;
+    info!("HIL soak: connecting to camera...");
+    match sm.connect() {
+        Ok(info_conn) => {
+            info!(
+                "HIL soak: connected (model={:?}, port={:?})",
+                info_conn.model, info_conn.usb_port
+            );
+            info!("HIL soak: setting capturetarget={}", config.capture_target);
+            if let Err(err) = sm.set_config("capturetarget", &config.capture_target) {
+                error!("HIL soak: set_config(capturetarget) failed: {err}");
+                last_error = Some(format!("set_config(capturetarget): {err}"));
+                unrecovered_hangs += 1;
+            }
+        }
+        Err(err) => {
+            error!("HIL soak: connect failed: {err}");
+            last_error = Some(format!("connect: {err}"));
+            unrecovered_hangs += 1;
+        }
     }
 
+    let mut has_1_100 = false;
+    let mut bulb_choice: Option<String> = None;
+
     if unrecovered_hangs == 0 {
-        for _ in 0..config.cycles {
-            if run_single_cycle(sm).is_err() {
+        if let Ok(shutter) = sm.get_config("shutterspeed") {
+            has_1_100 = shutter.choices.iter().any(|c| c == "1/100");
+            bulb_choice = shutter
+                .choices
+                .iter()
+                .find(|c| c.eq_ignore_ascii_case("bulb"))
+                .cloned();
+            info!(
+                "HIL soak: shutterspeed current='{}', has_1_100={}, bulb_choice={:?}",
+                shutter.value, has_1_100, bulb_choice
+            );
+        }
+
+        for cycle in 0..config.cycles {
+            info!("HIL soak: starting cycle {}/{}", cycle + 1, config.cycles);
+            if let Err(err) = run_single_cycle(sm, has_1_100, bulb_choice.as_deref()) {
+                error!("HIL soak: cycle {} failed: {err}", cycle + 1);
+                last_error = Some(format!("cycle {}: {err}", cycle + 1));
                 unrecovered_hangs += 1;
                 break;
             }
@@ -77,23 +113,35 @@ pub fn run_hil_soak<B: CameraBackend, C: Clock>(
         l1_recoveries,
         l2_recoveries,
         l3_recoveries,
+        last_error,
         passed,
     }
 }
 
 fn run_single_cycle<B: CameraBackend, C: Clock>(
     sm: &mut CameraStateMachine<B, C>,
+    has_1_100: bool,
+    bulb_choice: Option<&str>,
 ) -> Result<(), crate::backend::BackendError> {
     // 1. LiveView (3 frames)
+    info!("HIL soak: phase 1/4 LiveView (3 frames)");
     sm.enter_live_view()?;
     for _ in 0..3 {
         sm.capture_preview()?;
     }
 
     // 2. 1/100s Manual (exits LiveView through Draining + 500ms Cooldown)
+    info!("HIL soak: phase 2/4 Manual 1/100s");
+    if has_1_100 {
+        sm.set_config("shutterspeed", "1/100")?;
+    }
     sm.capture_manual(Duration::from_millis(10), false)?;
 
     // 3. 5s Bulb
+    info!("HIL soak: phase 3/4 Bulb 5s");
+    if let Some(bulb) = bulb_choice {
+        sm.set_config("shutterspeed", bulb)?;
+    }
     sm.start_bulb(Duration::from_secs(5), false)?;
     sm.clock().sleep(Duration::from_secs(5));
     while sm.poll_bulb()?.is_none() {
@@ -101,6 +149,7 @@ fn run_single_cycle<B: CameraBackend, C: Clock>(
     }
 
     // 4. 10s Bulb aborted at 2s
+    info!("HIL soak: phase 4/4 Bulb 10s aborted at 2s");
     sm.start_bulb(Duration::from_secs(10), false)?;
     sm.clock().sleep(Duration::from_secs(2));
     sm.abort_bulb()?;
