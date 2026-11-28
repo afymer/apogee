@@ -96,6 +96,17 @@ impl CameraBackend for GphotoSession {
         }
         let capabilities = Self::query_capabilities(&camera);
         let model = capabilities.as_ref().and_then(|c| c.model.clone());
+
+        // Defensively release any shutter/half-press left held by an interrupted prior session.
+        if let Ok(Widget::Radio(w)) = camera.config_key::<Widget>("eosremoterelease").wait() {
+            let choices: Vec<String> = w.choices_iter().collect();
+            for release in ["Release Full", "Release Half"] {
+                if choices.iter().any(|c| c == release) && w.set_choice(release).is_ok() {
+                    let _ = camera.set_config(&w).wait();
+                }
+            }
+        }
+
         self.camera = Some(camera);
         Ok(ConnectInfo {
             model,
