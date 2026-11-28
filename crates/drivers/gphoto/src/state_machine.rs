@@ -36,6 +36,7 @@ pub struct PtpTimeouts {
     pub preview: Duration,
     pub live_view_cooldown: Duration,
     pub busy_retry_budget: u32,
+    pub busy_retry_backoff: Duration,
     pub max_drain_events: usize,
 }
 
@@ -53,6 +54,7 @@ impl Default for PtpTimeouts {
             preview: Duration::from_secs(2),
             live_view_cooldown: Duration::from_millis(500),
             busy_retry_budget: 3,
+            busy_retry_backoff: Duration::from_millis(200),
             max_drain_events: 256,
         }
     }
@@ -436,6 +438,7 @@ impl<B: CameraBackend, C: Clock> CameraStateMachine<B, C> {
                     attempt += 1;
                     warn!("get_config('{key}') returned 0x2019 (attempt {attempt}); draining");
                     self.drain_to_quiescent()?;
+                    self.clock.sleep(self.timeouts.busy_retry_backoff);
                 }
                 Err(err) => {
                     if err.is_fatal() || err.is_device_busy() {
@@ -459,6 +462,7 @@ impl<B: CameraBackend, C: Clock> CameraStateMachine<B, C> {
                         self.timeouts.busy_retry_budget
                     );
                     self.drain_to_quiescent()?;
+                    self.clock.sleep(self.timeouts.busy_retry_backoff);
                 }
                 Err(err) => {
                     self.enter_faulted();

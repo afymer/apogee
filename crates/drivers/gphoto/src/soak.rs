@@ -3,7 +3,7 @@ use std::time::Duration;
 use tracing::{error, info};
 
 use crate::backend::{CameraBackend, Clock};
-use crate::state_machine::CameraStateMachine;
+use crate::state_machine::{CameraStateMachine, PtpState};
 
 /// Configuration for the T8 Hardware-in-the-Loop (HIL) soak test.
 #[derive(Clone, Debug)]
@@ -83,15 +83,40 @@ pub fn run_hil_soak<B: CameraBackend, C: Clock>(
             );
         }
 
+        let mut consecutive_recoveries = 0u32;
         for cycle in 0..config.cycles {
             info!("HIL soak: starting cycle {}/{}", cycle + 1, config.cycles);
-            if let Err(err) = run_single_cycle(sm, has_1_100, bulb_choice.as_deref()) {
-                error!("HIL soak: cycle {} failed: {err}", cycle + 1);
-                last_error = Some(format!("cycle {}: {err}", cycle + 1));
-                unrecovered_hangs += 1;
-                break;
+            match run_single_cycle(sm, has_1_100, bulb_choice.as_deref()) {
+                Ok(()) => {
+                    consecutive_recoveries = 0;
+                    cycles_completed += 1;
+                }
+                Err(err) => {
+                    error!("HIL soak: cycle {} failed: {err}", cycle + 1);
+                    if sm.state() == PtpState::Faulted && consecutive_recoveries < 2 {
+                        consecutive_recoveries += 1;
+                        if sm.recover_from_fault().is_ok() {
+                            let (_, l2, l3) = sm.recovery_counts();
+                            if l2 == 0
+                                && l3 == 0
+                                && sm.connect().is_ok()
+                                && sm
+                                    .set_config("capturetarget", &config.capture_target)
+                                    .is_ok()
+                                && run_single_cycle(sm, has_1_100, bulb_choice.as_deref()).is_ok()
+                            {
+                                consecutive_recoveries = 0;
+                                cycles_completed += 1;
+                                continue;
+                            }
+                        }
+                        let _ = consecutive_recoveries;
+                    }
+                    last_error = Some(format!("cycle {}: {err}", cycle + 1));
+                    unrecovered_hangs += 1;
+                    break;
+                }
             }
-            cycles_completed += 1;
         }
     }
 

@@ -147,10 +147,14 @@ impl CameraBackend for GphotoSession {
         let camera = self.camera()?;
         let widget = Self::resolve_widget(camera, key)?;
 
+        let mut release_half_widget: Option<gphoto2::widget::RadioWidget> = None;
         match &widget {
             Widget::Radio(w) => {
                 let resolved_value: String = if key == "eosremoterelease" {
                     let choices: Vec<String> = w.choices_iter().collect();
+                    if value == "Release Full" && choices.iter().any(|c| c == "Release Half") {
+                        release_half_widget = Some(w.clone());
+                    }
                     if choices.iter().any(|c| c == value) {
                         value.to_string()
                     } else if matches!(value, "Immediate" | "Press Full") {
@@ -200,7 +204,15 @@ impl CameraBackend for GphotoSession {
             }
         }
 
-        camera.set_config(&widget).wait().map_err(map_gphoto_error)
+        camera
+            .set_config(&widget)
+            .wait()
+            .map_err(map_gphoto_error)?;
+        if let Some(w) = release_half_widget {
+            w.set_choice("Release Half").map_err(map_gphoto_error)?;
+            camera.set_config(&w).wait().map_err(map_gphoto_error)?;
+        }
+        Ok(())
     }
 
     fn capture_image(&mut self, _timeout: Duration) -> Result<CameraFileRef, BackendError> {
