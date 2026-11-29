@@ -26,6 +26,7 @@ members = [
     "crates/optics",
     "crates/planner",
     "crates/meteo",
+    "crates/platesolve",
 ]
 default-members = ["crates/apogee"]
 # exclude = ["vendor/zed"]
